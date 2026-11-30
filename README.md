@@ -10,17 +10,19 @@ cmake --build build
 
 ## Controls
 
-- **W / S** Move camera forward / backward
-- **A / D** Strafe left / right
-- **Space / Left Ctrl** Fly upward / downward
-- **Left Shift** Increase camera speed
-- **Mouse** Look around
-- **B** Toggle boid overview / free camera
+- **W / S** Drive forward / reverse (move camera in free-camera mode)
+- **A / D** Steer while moving (strafe in free-camera mode)
+- **F** Toggle driving / free camera
+- **T** Reset car
+- **Space / Left Ctrl** Fly upward / downward in free-camera mode
+- **Left Shift** Increase free-camera speed
+- **Mouse** Look around in free-camera mode
+- **B** Toggle boid overview / previous camera
 - **P** Pause / resume robots
 - **R** Reset robots
 - **1 / 2 / 3** Toggle separation / alignment / leader following
 - **G** Toggle cinematic camera tour
-- **C** Toggle camera collision detection
+- **C** Toggle car / camera collision detection
 - **Q / E** Move point light left / right
 - **M** Toggle car paint shade
 - **Esc** Exit
@@ -29,8 +31,9 @@ cmake --build build
 
 - **Boids**: One gold leader and 17 teal followers with animated arms and legs.
 - **Collision Detection**: AABB checks for the camera and predictive sphere checks for robots.
-- **Scene**: Moon surface, city buildings, factory yard, four rock obstacles, and a parked car.
-- Car movement, procedural terrain, bounce pads, meteor waves, and particles are planned.
+- **Driving**: Basic forward/reverse movement and steering with a fixed chase camera. Starts in driving mode.
+- **Scene**: Moon surface, city buildings, factory yard, and four rock obstacles.
+- Procedural terrain, bounce pads, meteor waves, and particles are planned.
 
 ## Credits
 

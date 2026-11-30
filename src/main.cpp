@@ -51,6 +51,9 @@ public:
     };
     vector<CarPart> car;
     float carGroundOffset = 0.0f;
+    vec3 carPosition = vec3(0.0f, 0.4f, 35.0f);
+    float carYaw = 0.0f;
+    bool drivingMode = true;
 
     struct BuildingInstance {
         vec3 position;
@@ -70,7 +73,7 @@ public:
 
     BoidSystem flock;
     bool boidsPaused = false;
-    bool boidOverview = true;
+    bool boidOverview = false;
     float robotAnimationTime = 0.0f;
 
     GLuint groundVAO, groundPos, groundNor, groundTex, groundIndices;
@@ -145,6 +148,7 @@ public:
             if (key == GLFW_KEY_W || key == GLFW_KEY_A || key == GLFW_KEY_S ||
                 key == GLFW_KEY_D || key == GLFW_KEY_SPACE || key == GLFW_KEY_LEFT_CONTROL) {
                 boidOverview = false;
+                inTour = false;
             }
             switch (key) {
                 case GLFW_KEY_ESCAPE:
@@ -161,6 +165,20 @@ public:
                     break;
                 case GLFW_KEY_M:
                     darkPaint = !darkPaint;
+                    break;
+                case GLFW_KEY_F:
+                    drivingMode = !drivingMode;
+                    boidOverview = false;
+                    inTour = false;
+                    firstMouse = true;
+                    if (!drivingMode) {
+                        theta = radians(-90.0f) - carYaw;
+                        phi = radians(-18.0f);
+                    }
+                    break;
+                case GLFW_KEY_T:
+                    carPosition = vec3(0.0f, 0.4f, 35.0f);
+                    carYaw = 0.0f;
                     break;
                 case GLFW_KEY_B:
                     boidOverview = !boidOverview;
@@ -211,7 +229,7 @@ public:
         lastMouseX = x;
         lastMouseY = y;
 
-        if (boidOverview) return;
+        if (boidOverview || drivingMode || inTour) return;
 
         // Horizontal movement turns the camera; no yaw limit means full rotations.
         theta += deltaX * mouseSensitivity;
@@ -475,7 +493,8 @@ public:
         flock.reset();
         updateBoidTitle();
         cout << "Boids: gold leader, teal followers, four rock obstacles.\n"
-             << "B: overview/free camera | P: pause | R: reset\n"
+             << "W/S: drive forward/reverse | A/D: steer | F: driving/free camera | T: reset car\n"
+             << "B: overview/previous view | P: pause robots | R: reset robots\n"
              << "1: separation | 2: alignment | 3: follow leader\n";
     }
 
@@ -649,6 +668,67 @@ public:
         skyProg->unbind();
     }
 
+    vec3 carForward() const
+    {
+        // The car model faces -Z at zero yaw.
+        return vec3(-sin(carYaw), 0.0f, -cos(carYaw));
+    }
+
+    float carSurfaceHeight(const vec3 &position) const
+    {
+        float height = 0.0f;
+        auto includeSurface = [&](const vec3 &center, const vec3 &size) {
+            if (abs(position.x - center.x) <= size.x * 0.5f &&
+                abs(position.z - center.z) <= size.z * 0.5f) {
+                height = std::max(height, center.y + size.y * 0.5f);
+            }
+        };
+        // Low pads and the yard floor are drivable surfaces.
+        for (const auto &b : buildings) {
+            if (b.scale.y <= 0.5f) includeSurface(b.position, b.scale);
+        }
+        for (const auto &pad : jumpPads) includeSurface(pad.position, pad.scale);
+        return height;
+    }
+
+    bool carIsBlocked(const vec3 &position) const
+    {
+        // A conservative box fits the car at any heading.
+        const float halfSize = 2.25f;
+        if (position.x - halfSize < collision.worldBoundsMin.x ||
+            position.x + halfSize > collision.worldBoundsMax.x ||
+            position.z - halfSize < collision.worldBoundsMin.y ||
+            position.z + halfSize > collision.worldBoundsMax.y) return true;
+        AABB bounds(position - vec3(halfSize, 0, halfSize),
+                    position + vec3(halfSize, 1.5f, halfSize));
+        for (const auto &box : collision.staticColliders) {
+            if (box.max.y > 0.5f && bounds.intersects(box)) return true;
+        }
+        return false;
+    }
+
+    void updateCar(float deltaTime)
+    {
+        float throttle = float(keys[GLFW_KEY_W]) - float(keys[GLFW_KEY_S]);
+        if (throttle == 0.0f || deltaTime <= 0.0f) return;
+        float steering = float(keys[GLFW_KEY_A]) - float(keys[GLFW_KEY_D]);
+        float speed = throttle > 0.0f ? 16.0f : 8.0f;
+        // Small movement steps prevent passing through thin obstacles.
+        float remaining = std::min(deltaTime, 0.1f);
+        while (remaining > 0.000001f) {
+            float h = std::min(remaining, 1.0f / 120.0f);
+            float nextYaw = carYaw + steering * radians(90.0f) * throttle * h;
+            vec3 forward(-sin(nextYaw), 0.0f, -cos(nextYaw));
+            vec3 next = carPosition + forward * throttle * speed * h;
+            next.y = carSurfaceHeight(next);
+            if (!collisionEnabled || !carIsBlocked(next)) {
+                carPosition = next;
+                carYaw = nextYaw;
+            }
+            remaining -= h;
+        }
+    }
+
     void render()
     {
         int width, height;
@@ -667,6 +747,7 @@ public:
             flock.update(deltaTime);
             robotAnimationTime += deltaTime;
         }
+        if (drivingMode && !boidOverview && !inTour) updateCar(deltaTime);
 
         // Interactive light movement (Q/E)
         if (keys[GLFW_KEY_Q]) lightPosition.x -= 10.0f * deltaTime;
@@ -695,6 +776,10 @@ public:
                 keys[GLFW_KEY_SPACE] || keys[GLFW_KEY_LEFT_SHIFT]) {
                 inTour = false;
             }
+        } else if (drivingMode) {
+            vec3 forward = carForward();
+            cameraPosition = carPosition - forward * 10.0f + vec3(0, 5, 0);
+            view = lookAt(cameraPosition, carPosition + forward * 3.0f + vec3(0, 1, 0), worldUp);
         } else {
             // Free virtual camera exploration
             // Direction from spherical coordinates (theta = yaw, phi = pitch)
@@ -748,7 +833,8 @@ public:
         }
 
         // draw car
-        mat4 carModel = translate(mat4(1.0f), vec3(0.0f, carGroundOffset + 0.4f, 35.0f));
+        mat4 carModel = translate(mat4(1.0f), carPosition + vec3(0, carGroundOffset, 0)) *
+                        rotate(mat4(1.0f), carYaw, worldUp);
         for (const auto &part : car) drawMesh(part.mesh, carModel, part.material);
 
         // draw dogs
