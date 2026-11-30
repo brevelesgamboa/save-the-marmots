@@ -43,7 +43,7 @@ public:
 };
 
 // This class is responsible for all window management code, i.e. GLFW3 code
-// You shouldn't have to touch this code for any of the early lab assignments
+// It creates the OpenGL context and forwards input events to the application.
 class WindowManager
 {
 

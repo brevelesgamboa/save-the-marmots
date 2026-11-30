@@ -57,3 +57,12 @@ else()
   target_link_libraries(${CMAKE_PROJECT_NAME} opengl32.lib)
 
 endif()
+
+# The simulation tests run without a window or an OpenGL context.
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(boid_tests tests/BoidSystemTests.cpp src/BoidSystem.cpp)
+  target_include_directories(boid_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
+  findGLM(boid_tests)
+  add_test(NAME boid_simulation COMMAND boid_tests)
+endif()

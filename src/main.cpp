@@ -16,6 +16,7 @@
 #include <tiny_obj_loader/tiny_obj_loader.h>
 
 #include "Bezier.h"
+#include "BoidSystem.h"
 #include "Collision.h"
 #include "GLSL.h"
 #include "Program.h"
@@ -34,15 +35,15 @@ public:
     shared_ptr<Program> prog, texProg;
     shared_ptr<Program> skyProg;
     shared_ptr<Shape> moonRock, cube;
-    vector<shared_ptr<Shape>> dummy, dog;
-    mat4 dummyTransform, dogTransform;
+    vector<shared_ptr<Shape>> dog;
+    mat4 dogTransform;
     shared_ptr<Texture> groundTexture;
     shared_ptr<Texture> skyTexture;
     GLuint skyVAO;
 
     enum Material {
         PAINT, ROCK, PAD, GROUND, RUBBER, METAL, SUIT, DOG,
-        BUILDING_DARK, BUILDING_BLUE, BUILDING_WHITE
+        BUILDING_DARK, BUILDING_BLUE, BUILDING_WHITE, TRACK, ROBOT, LEADER
     };
     struct CarPart {
         shared_ptr<Shape> mesh;
@@ -63,9 +64,14 @@ public:
         vec3 scale;
         float yaw;
     };
-    vector<PropInstance> rooftopDogs;
+    vector<PropInstance> sceneDogs;
     vector<PropInstance> asteroidField;
     vector<PropInstance> jumpPads;
+
+    BoidSystem flock;
+    bool boidsPaused = false;
+    bool boidOverview = true;
+    float robotAnimationTime = 0.0f;
 
     GLuint groundVAO, groundPos, groundNor, groundTex, groundIndices;
     // The camera position is now a movable virtual camera across the world.
@@ -117,6 +123,16 @@ public:
     CollisionSystem collision;
     bool collisionEnabled = true;
 
+    void updateBoidTitle()
+    {
+        string title = "Lab 10 - Robot Boids | ";
+        title += boidsPaused ? "Paused" : "Running";
+        title += string(" | 1 Separation: ") + (flock.separationEnabled ? "ON" : "OFF");
+        title += string(" | 2 Alignment: ") + (flock.alignmentEnabled ? "ON" : "OFF");
+        title += string(" | 3 Leader: ") + (flock.leaderFollowingEnabled ? "ON" : "OFF");
+        glfwSetWindowTitle(windowManager->getHandle(), title.c_str());
+    }
+
     void keyCallback(GLFWwindow *window, int key, int, int action, int) override
     {
         // track held keys for smooth movement (WASD)
@@ -126,11 +142,16 @@ public:
         }
         // single press toggles
         if (action == GLFW_PRESS) {
+            if (key == GLFW_KEY_W || key == GLFW_KEY_A || key == GLFW_KEY_S ||
+                key == GLFW_KEY_D || key == GLFW_KEY_SPACE || key == GLFW_KEY_LEFT_CONTROL) {
+                boidOverview = false;
+            }
             switch (key) {
                 case GLFW_KEY_ESCAPE:
                     glfwSetWindowShouldClose(window, GL_TRUE);
                     break;
                 case GLFW_KEY_G:
+                    boidOverview = false;
                     inTour = !inTour;
                     if (inTour) initTour();
                     break;
@@ -140,6 +161,32 @@ public:
                     break;
                 case GLFW_KEY_M:
                     darkPaint = !darkPaint;
+                    break;
+                case GLFW_KEY_B:
+                    boidOverview = !boidOverview;
+                    inTour = false;
+                    break;
+                case GLFW_KEY_P:
+                    boidsPaused = !boidsPaused;
+                    updateBoidTitle();
+                    break;
+                case GLFW_KEY_R:
+                    flock.reset();
+                    robotAnimationTime = 0.0f;
+                    cout << "Robot flock reset." << endl;
+                    break;
+                case GLFW_KEY_1:
+                    // Isolate each flock force while tuning motion.
+                    flock.separationEnabled = !flock.separationEnabled;
+                    updateBoidTitle();
+                    break;
+                case GLFW_KEY_2:
+                    flock.alignmentEnabled = !flock.alignmentEnabled;
+                    updateBoidTitle();
+                    break;
+                case GLFW_KEY_3:
+                    flock.leaderFollowingEnabled = !flock.leaderFollowingEnabled;
+                    updateBoidTitle();
                     break;
             }
         }
@@ -163,6 +210,8 @@ public:
         // Remember this position for the next mouse event.
         lastMouseX = x;
         lastMouseY = y;
+
+        if (boidOverview) return;
 
         // Horizontal movement turns the camera; no yaw limit means full rotations.
         theta += deltaX * mouseSensitivity;
@@ -312,14 +361,14 @@ public:
         }
         if (car.empty()) throw runtime_error("The car OBJ contains no triangles.");
         carGroundOffset = -lowestPoint;
-        dummyTransform = loadProp(resources, "dummy.obj", dummy, 2.2f, true);
         dogTransform = loadProp(resources, "dogNoNormals.obj", dog, 1.8f, false);
 
         // Clear any previous scene instances
         buildings.clear();
         jumpPads.clear();
-        rooftopDogs.clear();
+        sceneDogs.clear();
         asteroidField.clear();
+        collision.staticColliders.clear();
 
         auto addBuilding = [&](vec3 center, vec3 size, Material mat) {
             buildings.push_back({center, size, mat});
@@ -340,17 +389,12 @@ public:
 
         // landing pad and car spawn
         addBuilding(vec3(0.0f, 0.2f, 35.0f), vec3(14.0f, 0.4f, 18.0f), PAD);
-        rooftopDogs.push_back({vec3(8.0f, 0.0f, 38.0f), vec3(1.2f), -45.0f});
+        sceneDogs.push_back({vec3(8.0f, 0.0f, 38.0f), vec3(1.2f), -45.0f});
 
         // buildings (tall base with blue rooftop)
         auto addBuildingWithRoof = [&](float x, float z, float baseW, float baseD, float baseH, float roofW, float roofD, float roofH, Material baseMat, Material roofMat) {
             float baseRoof = addTier(x, z, 0.0f, baseW, baseH, baseD, baseMat);
-            float roofTop = addTier(x, z, baseRoof, roofW, roofH, roofD, roofMat);
-
-            // dog on base roof
-            rooftopDogs.push_back({vec3(x + baseW * 0.38f, baseRoof, z + baseD * 0.38f), vec3(1.2f), 45.0f});
-            // dog on top of blue roof
-            rooftopDogs.push_back({vec3(x, roofTop, z), vec3(1.2f), -90.0f});
+            addTier(x, z, baseRoof, roofW, roofH, roofD, roofMat);
             // jump pad near building
             jumpPads.push_back({vec3(x > 0 ? x - baseW * 0.55f : x + baseW * 0.55f, 0.2f, z + 15.0f), vec3(7.0f, 0.4f, 7.0f), 0.0f});
         };
@@ -387,7 +431,52 @@ public:
         addRock(vec3(-140.0f, 1.8f, -15.0f), vec3(4.0f, 2.8f, 3.4f), 50.0f);
         addRock(vec3(-130.0f, 2.0f, 38.0f), vec3(4.5f, 3.2f, 4.0f), -15.0f);
 
+        initBoidYard();
         initGround();
+    }
+
+    void initBoidYard()
+    {
+        // Boids stay inside the outlined yard and avoid its four rock spheres.
+        // The surrounding city is scenery; camera AABB checks remain separate
+        // from the boid sphere checks.
+        auto block = [&](vec3 position, vec3 size, Material material, bool solid) {
+            buildings.push_back({position, size, material});
+            if (solid) collision.addBox(position - size * 0.5f, position + size * 0.5f);
+        };
+        // A flat test yard becomes the simple factory track in the final game.
+        block(vec3(0, 0.02f, -5), vec3(76, 0.04f, 62), TRACK, false);
+        block(vec3(-37.5f, 0.07f, -5), vec3(0.3f, 0.06f, 62), PAD, false);
+        block(vec3(37.5f, 0.07f, -5), vec3(0.3f, 0.06f, 62), PAD, false);
+        block(vec3(0, 0.07f, -35.5f), vec3(75, 0.06f, 0.3f), PAD, false);
+        block(vec3(0, 0.07f, 25.5f), vec3(75, 0.06f, 0.3f), PAD, false);
+
+        // The factory is deliberately just a shed, a door, and two chimneys.
+        block(vec3(0, 5, -44), vec3(30, 10, 12), BUILDING_DARK, true);
+        block(vec3(0, 10.4f, -44), vec3(32, 0.8f, 14), BUILDING_BLUE, true);
+        block(vec3(0, 3, -37.8f), vec3(10, 6, 0.2f), RUBBER, false);
+        block(vec3(-10, 14, -46), vec3(3, 8, 3), METAL, true);
+        block(vec3(10, 14, -46), vec3(3, 8, 3), METAL, true);
+
+        vector<BoidObstacle> obstacles;
+        for (vec3 position : {vec3(-18, 3, -16), vec3(18, 3, -16),
+                              vec3(-18, 3, 8), vec3(18, 3, 8)}) {
+            vec3 size(3.6f, 3.0f, 3.4f);
+            asteroidField.push_back({position, size, 0.0f});
+            vec3 minimum = position + moonRock->min * size;
+            vec3 maximum = position + moonRock->max * size;
+            collision.addBox(minimum, maximum);
+            // Half the bounding-box diagonal encloses every vertex, giving a
+            // conservative sphere even though the rock itself is not spherical.
+            obstacles.push_back({0.5f * (minimum + maximum),
+                                 length(0.5f * (maximum - minimum))});
+        }
+        flock.setObstacles(obstacles);
+        flock.reset();
+        updateBoidTitle();
+        cout << "Boids: gold leader, teal followers, four rock obstacles.\n"
+             << "B: overview/free camera | P: pause | R: reset\n"
+             << "1: separation | 2: alignment | 3: follow leader\n";
     }
 
     void initGround()
@@ -474,6 +563,18 @@ public:
                 ambient = vec3(0.12f, 0.13f, 0.15f); diffuse = vec3(0.65f, 0.68f, 0.72f);
                 specular = vec3(0.6f, 0.6f, 0.65f); shine = 32.0f;
                 break;
+            case TRACK:
+                ambient = vec3(0.055f, 0.065f, 0.08f); diffuse = vec3(0.20f, 0.23f, 0.28f);
+                specular = vec3(0.03f); shine = 4.0f;
+                break;
+            case ROBOT:
+                ambient = vec3(0.025f, 0.22f, 0.22f); diffuse = vec3(0.08f, 0.85f, 0.75f);
+                specular = vec3(0.65f); shine = 32.0f;
+                break;
+            case LEADER:
+                ambient = vec3(0.30f, 0.16f, 0.015f); diffuse = vec3(1.0f, 0.65f, 0.04f);
+                specular = vec3(0.8f); shine = 48.0f;
+                break;
         }
         glUniform3fv(shader->getUniform("MatAmb"), 1, value_ptr(ambient));
         glUniform3fv(shader->getUniform("MatDif"), 1, value_ptr(diffuse));
@@ -496,6 +597,37 @@ public:
         setMaterial(prog, material);
         glUniformMatrix4fv(prog->getUniform("M"), 1, GL_FALSE, value_ptr(model));
         mesh->draw(prog);
+    }
+
+    void drawRobots()
+    {
+        // Reuse one cube mesh for a small hierarchy: body/head and swinging limbs.
+        // Body and limb transforms inherit position and heading from each robot's root.
+        const auto &robots = flock.getBoids();
+        for (size_t i = 0; i < robots.size(); ++i) {
+            const auto &robot = robots[i];
+            float heading = atan2(robot.velocity.x, robot.velocity.z);
+            mat4 root = translate(mat4(1.0f), robot.position - vec3(0, 1.1f, 0)) *
+                        rotate(mat4(1.0f), heading, worldUp);
+            Material material = i == 0 ? LEADER : ROBOT;
+            auto part = [&](vec3 center, vec3 size, Material surface) {
+                drawMesh(cube, translate(root, center) * scale(mat4(1.0f), size), surface);
+            };
+            part(vec3(0, 1.15f, 0), vec3(0.9f, 1.0f, 0.55f), material);
+            part(vec3(0, 1.9f, 0), vec3(0.7f, 0.6f, 0.6f), material);
+            part(vec3(0, 1.95f, 0.31f), vec3(0.5f, 0.16f, 0.04f), RUBBER);
+            float gait = 0.35f * sin(robotAnimationTime * 6.0f + float(i) * 0.7f);
+            for (float side : {-1.0f, 1.0f}) {
+                mat4 leg = translate(root, vec3(side * 0.25f, 0.65f, 0));
+                leg = rotate(leg, side * gait, vec3(1, 0, 0));
+                leg = translate(leg, vec3(0, -0.325f, 0));
+                drawMesh(cube, scale(leg, vec3(0.32f, 0.65f, 0.4f)), material);
+                mat4 arm = translate(root, vec3(side * 0.65f, 1.5f, 0));
+                arm = rotate(arm, -side * gait, vec3(1, 0, 0));
+                arm = translate(arm, vec3(0, -0.45f, 0));
+                drawMesh(cube, scale(arm, vec3(0.25f, 0.9f, 0.3f)), material);
+            }
+        }
     }
 
     void drawSky(const mat4 &projection, const mat4 &view)
@@ -531,6 +663,11 @@ public:
         if (deltaTime > 0.1f) deltaTime = 0.1f;
         lastFrameTime = currentFrameTime;
 
+        if (!boidsPaused) {
+            flock.update(deltaTime);
+            robotAnimationTime += deltaTime;
+        }
+
         // Interactive light movement (Q/E)
         if (keys[GLFW_KEY_Q]) lightPosition.x -= 10.0f * deltaTime;
         if (keys[GLFW_KEY_E]) lightPosition.x += 10.0f * deltaTime;
@@ -539,7 +676,9 @@ public:
         mat4 projection = perspective(radians(45.0f), width / float(height), 0.1f, 550.0f);
         mat4 view;
 
-        if (inTour && !tourSplines.empty()) {
+        if (boidOverview) {
+            view = lookAt(vec3(0, 58, 76), vec3(0, 0, -6), worldUp);
+        } else if (inTour && !tourSplines.empty()) {
             tourSplines[currentTourSegment].update(deltaTime);
             cameraPosition = tourSplines[currentTourSegment].getPosition();
             view = lookAt(cameraPosition, tourLookAt, worldUp);
@@ -613,12 +752,14 @@ public:
         for (const auto &part : car) drawMesh(part.mesh, carModel, part.material);
 
         // draw dogs
-        for (const auto &d : rooftopDogs) {
+        for (const auto &d : sceneDogs) {
             mat4 model = translate(mat4(1.0f), d.position) *
                          rotate(mat4(1.0f), radians(d.yaw), vec3(0, 1, 0)) *
                          scale(mat4(1.0f), d.scale) * dogTransform;
             for (const auto &part : dog) drawMesh(part, model, DOG);
         }
+
+        drawRobots();
 
         // draw rocks and crater
         for (const auto &ast : asteroidField) {
