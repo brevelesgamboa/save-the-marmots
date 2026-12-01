@@ -8,10 +8,10 @@
 
 struct Boid
 {
-    // Positions are sphere centers; rendering places the robot's feet below this.
+    // Position is the center of the robot's collision sphere.
     glm::vec3 position;
     glm::vec3 velocity;
-    // Conservative sphere for the 2.2-unit-tall robot, including swinging limbs.
+    // Covers the body and swinging limbs.
     float radius = 1.6f;
 };
 
@@ -21,9 +21,8 @@ struct BoidObstacle
     float radius;
 };
 
-// Index 0 is the autonomous leader; all other boids use separation, alignment,
-// and attraction to the leader to move as a flock.
-// CPU simulation only: no OpenGL state or mesh ownership.
+// Boid 0 is the leader. Followers combine separation, alignment, and a pull
+// toward the leader. Drawing is handled separately in main.cpp.
 class BoidSystem
 {
 public:
@@ -31,10 +30,9 @@ public:
     bool alignmentEnabled = true;
     bool leaderFollowingEnabled = true;
 
-    // Configure obstacles before resetting so robots spawn clear of geometry.
+    // Set obstacles before reset() so robots spawn in clear space.
     void setObstacles(const std::vector<BoidObstacle> &obstacles);
-    // A fixed seed makes the random initial direction repeatable for demos/tests.
-    // Passing a different seed produces a different starting flock.
+    // Fixed seed repeats the starting flock for the demo.
     void reset(std::size_t count = 18, std::uint32_t seed = 4710);
     void update(float deltaTime);
 

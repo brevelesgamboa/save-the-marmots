@@ -59,7 +59,7 @@ function(findGLFW3 target)
     if(glfw3_FOUND)
 
         # Include paths are added automatically by the glfw3 find_package
-        target_link_libraries(${CMAKE_PROJECT_NAME} glfw)
+        target_link_libraries(${target} glfw)
 
     elseif(DEFINED ENV{GLFW_DIR})
 
@@ -91,6 +91,11 @@ endfunction(findGLFW3)
 function(findGLM target)
 
     find_package(glm QUIET)
+
+    if(TARGET glm::glm)
+        target_link_libraries(${target} glm::glm)
+        return()
+    endif()
 
     if(NOT glm_FOUND)
         set(GLM_INCLUDE_DIRS "$ENV{GLM_INCLUDE_DIR}")

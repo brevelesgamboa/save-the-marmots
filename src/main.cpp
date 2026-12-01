@@ -19,6 +19,7 @@
 #include "BoidSystem.h"
 #include "Collision.h"
 #include "GLSL.h"
+#include "particleSys.h"
 #include "Program.h"
 #include "Shape.h"
 #include "Spline.h"
@@ -35,14 +36,18 @@ public:
     shared_ptr<Program> prog, texProg;
     shared_ptr<Program> skyProg;
     shared_ptr<Shape> moonRock, cube;
-    vector<shared_ptr<Shape>> dog;
-    mat4 dogTransform;
+    vector<shared_ptr<Shape>> marmot;
+    mat4 marmotTransform;
     shared_ptr<Texture> groundTexture;
+    shared_ptr<Texture> carTexture;
+    shared_ptr<Texture> marmotTexture;
     shared_ptr<Texture> skyTexture;
+    shared_ptr<Program> partProg;
+    shared_ptr<Texture> sparkTexture;
     GLuint skyVAO;
 
     enum Material {
-        PAINT, ROCK, PAD, GROUND, RUBBER, METAL, SUIT, DOG,
+        PAINT, ROCK, PAD, GROUND, RUBBER, METAL, SUIT, MARMOT,
         BUILDING_DARK, BUILDING_BLUE, BUILDING_WHITE, TRACK, ROBOT, LEADER
     };
     struct CarPart {
@@ -54,6 +59,8 @@ public:
     vec3 carPosition = vec3(0.0f, 0.4f, 35.0f);
     float carYaw = 0.0f;
     bool drivingMode = true;
+    bool carBoosting = false;
+    AABB carLocalBounds; // Measured from all parts of the car model.
 
     struct BuildingInstance {
         vec3 position;
@@ -67,7 +74,7 @@ public:
         vec3 scale;
         float yaw;
     };
-    vector<PropInstance> sceneDogs;
+    vector<PropInstance> sceneMarmots;
     vector<PropInstance> asteroidField;
     vector<PropInstance> jumpPads;
 
@@ -75,22 +82,23 @@ public:
     bool boidsPaused = false;
     bool boidOverview = false;
     float robotAnimationTime = 0.0f;
+    particleSys sparks{vec3(0.0f)};
+    // Separate particles let the boost and robot sparks run together.
+    particleSys boostSparks{vec3(0.0f)};
 
     GLuint groundVAO, groundPos, groundNor, groundTex, groundIndices;
-    // The camera position is now a movable virtual camera across the world.
+    // Free-camera position and look angles.
     vec3 cameraPosition = vec3(0.0f, 5.0f, 55.0f);
-    const vec3 worldUp = vec3(0.0f, 1.0f, 0.0f); // Positive Y keeps the camera upright.
-    // Store angles in radians because the direction formula uses sin and cos.
+    const vec3 worldUp = vec3(0.0f, 1.0f, 0.0f);
     float phi = radians(-8.0f);    // Pitch: look up/down
     float theta = radians(-90.0f); // Yaw: look North along -Z
     const float mouseSensitivity = radians(0.1f); // Turn 0.1 degree per mouse pixel.
     double lastMouseX = 0.0, lastMouseY = 0.0;
     bool firstMouse = true;
     bool darkPaint = false;
-    // Initial light position
     vec3 lightPosition = vec3(-2.0f, 25.0f, 15.0f);
 
-    // key states
+    // Held keys control movement; single presses toggle settings.
     bool keys[1024] = {false};
     float lastFrameTime = 0.0f;
 
@@ -122,28 +130,16 @@ public:
         );
     }
 
-    // collision
     CollisionSystem collision;
     bool collisionEnabled = true;
 
-    void updateBoidTitle()
-    {
-        string title = "Lab 10 - Robot Boids | ";
-        title += boidsPaused ? "Paused" : "Running";
-        title += string(" | 1 Separation: ") + (flock.separationEnabled ? "ON" : "OFF");
-        title += string(" | 2 Alignment: ") + (flock.alignmentEnabled ? "ON" : "OFF");
-        title += string(" | 3 Leader: ") + (flock.leaderFollowingEnabled ? "ON" : "OFF");
-        glfwSetWindowTitle(windowManager->getHandle(), title.c_str());
-    }
-
     void keyCallback(GLFWwindow *window, int key, int, int action, int) override
     {
-        // track held keys for smooth movement (WASD)
+        // GLFW_REPEAT should not toggle settings again while a key is held.
         if (key >= 0 && key < 1024) {
             if (action == GLFW_PRESS) keys[key] = true;
             else if (action == GLFW_RELEASE) keys[key] = false;
         }
-        // single press toggles
         if (action == GLFW_PRESS) {
             if (key == GLFW_KEY_W || key == GLFW_KEY_A || key == GLFW_KEY_S ||
                 key == GLFW_KEY_D || key == GLFW_KEY_SPACE || key == GLFW_KEY_LEFT_CONTROL) {
@@ -175,18 +171,27 @@ public:
                         theta = radians(-90.0f) - carYaw;
                         phi = radians(-18.0f);
                     }
+                    cout << "Camera: " << (drivingMode ? "driving" : "free camera") << endl;
                     break;
                 case GLFW_KEY_T:
                     carPosition = vec3(0.0f, 0.4f, 35.0f);
                     carYaw = 0.0f;
+                    cout << "Car reset." << endl;
                     break;
                 case GLFW_KEY_B:
                     boidOverview = !boidOverview;
                     inTour = false;
+                    cout << "Camera: " << (boidOverview ? "overview" : "previous view") << endl;
+                    break;
+                case GLFW_KEY_K:
+                    // K is the manual robot-spark demo.
+                    sparks.setSource(sparkSource());
+                    sparks.reSet();
+                    cout << "Spark burst (hold K for continuous emission)." << endl;
                     break;
                 case GLFW_KEY_P:
                     boidsPaused = !boidsPaused;
-                    updateBoidTitle();
+                    cout << "Robots: " << (boidsPaused ? "paused" : "running") << endl;
                     break;
                 case GLFW_KEY_R:
                     flock.reset();
@@ -194,17 +199,17 @@ public:
                     cout << "Robot flock reset." << endl;
                     break;
                 case GLFW_KEY_1:
-                    // Isolate each flock force while tuning motion.
+                    // 1/2/3 let each flocking force be shown separately.
                     flock.separationEnabled = !flock.separationEnabled;
-                    updateBoidTitle();
+                    cout << "Separation: " << (flock.separationEnabled ? "ON" : "OFF") << endl;
                     break;
                 case GLFW_KEY_2:
                     flock.alignmentEnabled = !flock.alignmentEnabled;
-                    updateBoidTitle();
+                    cout << "Alignment: " << (flock.alignmentEnabled ? "ON" : "OFF") << endl;
                     break;
                 case GLFW_KEY_3:
                     flock.leaderFollowingEnabled = !flock.leaderFollowingEnabled;
-                    updateBoidTitle();
+                    cout << "Leader following: " << (flock.leaderFollowingEnabled ? "ON" : "OFF") << endl;
                     break;
             }
         }
@@ -214,7 +219,7 @@ public:
 
     void cursorPosCallback(GLFWwindow *, double x, double y) override
     {
-        // Save the first position: there is no previous position to compare yet.
+        // Skip the first mouse delta to prevent a jump when changing cameras.
         if (firstMouse) {
             lastMouseX = x;
             lastMouseY = y;
@@ -222,18 +227,15 @@ public:
             return;
         }
 
-        // Compare positions to find how far the mouse moved since the last event.
         float deltaX = static_cast<float>(x - lastMouseX);
         float deltaY = static_cast<float>(lastMouseY - y); // Reverse Y so mouse up means look up.
-        // Remember this position for the next mouse event.
         lastMouseX = x;
         lastMouseY = y;
 
         if (boidOverview || drivingMode || inTour) return;
 
-        // Horizontal movement turns the camera; no yaw limit means full rotations.
         theta += deltaX * mouseSensitivity;
-        // Stop pitch at +/-80 degrees so the view never points straight up or down.
+        // Limit pitch so the camera cannot flip over.
         phi = glm::clamp(phi + deltaY * mouseSensitivity,
                          radians(-80.0f), radians(80.0f));
     }
@@ -268,7 +270,7 @@ public:
         GLSL::checkVersion();
         glClearColor(0.025f, 0.03f, 0.055f, 1.0f);
         glEnable(GL_DEPTH_TEST);
-        // Keep the car's reversed outline shell from covering its painted faces.
+        // Cull back faces, including the car's reversed outline faces.
         glEnable(GL_CULL_FACE);
         prog = makeProgram(resources + "/simple_vert.glsl",
                            resources + "/simple_frag.glsl", false);
@@ -280,6 +282,18 @@ public:
         groundTexture->init();
         groundTexture->setUnit(0);
         groundTexture->setWrapModes(GL_REPEAT, GL_REPEAT);
+
+        carTexture = make_shared<Texture>();
+        carTexture->setFilename(resources + "/Car_Texture.png");
+        carTexture->init();
+        carTexture->setUnit(0);
+        carTexture->setWrapModes(GL_REPEAT, GL_REPEAT);
+
+        marmotTexture = make_shared<Texture>();
+        marmotTexture->setFilename(resources + "/marmot_texture.png");
+        marmotTexture->init();
+        marmotTexture->setUnit(0);
+        marmotTexture->setWrapModes(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
 
         skyProg = make_shared<Program>();
         skyProg->setShaderNames(resources + "/sky_vert.glsl", resources + "/sky_frag.glsl");
@@ -293,6 +307,18 @@ public:
         skyTexture->init();
         skyTexture->setUnit(0);
         skyTexture->setWrapModes(GL_REPEAT, GL_REPEAT);
+
+        partProg = make_shared<Program>();
+        partProg->setShaderNames(resources + "/spark_vert.glsl", resources + "/spark_frag.glsl");
+        if (!partProg->init()) throw runtime_error("Could not initialize spark shaders.");
+        for (const char *name : {"P", "V", "viewportHeight", "alphaTexture"}) partProg->addUniform(name);
+        sparkTexture = make_shared<Texture>();
+        sparkTexture->setFilename(resources + "/alpha.bmp");
+        sparkTexture->init();
+        sparkTexture->setUnit(0);
+        sparkTexture->setWrapModes(GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE);
+        sparks.gpuSetup();
+        boostSparks.gpuSetup();
     }
 
     shared_ptr<Shape> makeShape(tinyobj::shape_t &source)
@@ -327,10 +353,10 @@ public:
         auto shapes = loadObj(resources, filename, materials);
         vec3 minimum(numeric_limits<float>::max());
         vec3 maximum(-numeric_limits<float>::max());
-        // Measure all parts together so the dummy's limbs stay in place.
+        // Measure parts together to preserve their placement within the model.
         for (auto &source : shapes) {
             if (source.mesh.indices.empty()) continue;
-            source.mesh.texcoords.clear();
+            // Keep the UVs from the model's texture layout.
             auto mesh = makeShape(source);
             minimum = glm::min(minimum, mesh->min);
             maximum = glm::max(maximum, mesh->max);
@@ -341,12 +367,12 @@ public:
         if (parts.empty() || sourceHeight <= 0.0f) {
             throw runtime_error("Invalid model dimensions: " + filename);
         }
-        // Center at the feet and use a world-space height, regardless of export units.
+        // Put the model's feet at the origin and scale it to the requested height.
         vec3 bottomCenter = 0.5f * (minimum + maximum);
         bottomCenter[upAxis] = minimum[upAxis];
         mat4 transform = scale(mat4(1.0f), vec3(height / sourceHeight));
         transform = translate(transform, -bottomCenter);
-        // The starter dummy uses Z as up; the scene uses Y as up.
+        // Convert Z-up models to the scene's Y-up coordinates.
         if (zUp) transform = rotate(mat4(1.0f), radians(-90.0f), vec3(1, 0, 0)) * transform;
         return transform;
     }
@@ -360,31 +386,33 @@ public:
         cube = makeShape(shapes[0]);
 
         shapes = loadObj(resources, "hondafit.obj", materials);
-        float lowestPoint = numeric_limits<float>::max();
-        // The loader splits this car by object and material; keep every part.
+        carLocalBounds = AABB(vec3(numeric_limits<float>::max()),
+                              vec3(-numeric_limits<float>::max()));
+        // Keep every car part returned by the OBJ loader.
         for (auto &source : shapes) {
             if (source.mesh.indices.empty()) continue;
-            // The car uses solid materials; only the ground needs a texture.
-            source.mesh.texcoords.clear();
+            // Keep the exported UVs for the car texture.
             auto mesh = makeShape(source);
-            lowestPoint = std::min(lowestPoint, mesh->min.y);
+            carLocalBounds.min = glm::min(carLocalBounds.min, mesh->min);
+            carLocalBounds.max = glm::max(carLocalBounds.max, mesh->max);
             Material material = RUBBER;
             int id = source.mesh.material_ids.empty() ? -1 : source.mesh.material_ids[0];
             if (id >= 0 && id < static_cast<int>(materials.size())) {
                 const string &name = materials[id].name;
                 if (name == "Body_Color" || name == "body.019") material = PAINT;
-                else if (name == "blur_rim" || name == "inner_rim") material = METAL;
+                else if (name == "Outer_Rim" || name == "Inner_Rim") material = METAL;
             }
             car.push_back({mesh, material});
         }
         if (car.empty()) throw runtime_error("The car OBJ contains no triangles.");
-        carGroundOffset = -lowestPoint;
-        dogTransform = loadProp(resources, "dogNoNormals.obj", dog, 1.8f, false);
+        carGroundOffset = -carLocalBounds.min.y;
+        // Marmot export is Y-up; display it at 1.8 units tall.
+        marmotTransform = loadProp(resources, "marmot.obj", marmot, 1.8f, false);
 
         // Clear any previous scene instances
         buildings.clear();
         jumpPads.clear();
-        sceneDogs.clear();
+        sceneMarmots.clear();
         asteroidField.clear();
         collision.staticColliders.clear();
 
@@ -407,26 +435,26 @@ public:
 
         // landing pad and car spawn
         addBuilding(vec3(0.0f, 0.2f, 35.0f), vec3(14.0f, 0.4f, 18.0f), PAD);
-        sceneDogs.push_back({vec3(8.0f, 0.0f, 38.0f), vec3(1.2f), -45.0f});
+        sceneMarmots.push_back({vec3(8.0f, 0.0f, 38.0f), vec3(1.2f), -45.0f});
 
         // buildings (tall base with blue rooftop)
         auto addBuildingWithRoof = [&](float x, float z, float baseW, float baseD, float baseH, float roofW, float roofD, float roofH, Material baseMat, Material roofMat) {
             float baseRoof = addTier(x, z, 0.0f, baseW, baseH, baseD, baseMat);
             addTier(x, z, baseRoof, roofW, roofH, roofD, roofMat);
-            // jump pad near building
+            // Pad marker near the building.
             jumpPads.push_back({vec3(x > 0 ? x - baseW * 0.55f : x + baseW * 0.55f, 0.2f, z + 15.0f), vec3(7.0f, 0.4f, 7.0f), 0.0f});
         };
 
-        // west building (rotated 90 deg ccw)
+        // West building.
         addBuildingWithRoof(-80.0f, -90.0f, 55.0f, 85.0f, 55.0f, 38.0f, 62.0f, 8.0f, BUILDING_WHITE, BUILDING_BLUE);
 
-        // east building (rotated 90 deg ccw)
+        // East building.
         addBuildingWithRoof(80.0f, -90.0f, 55.0f, 85.0f, 55.0f, 38.0f, 62.0f, 8.0f, BUILDING_WHITE, BUILDING_BLUE);
 
-        // north building (rotated 90 deg ccw)
+        // North building.
         addBuildingWithRoof(0.0f, -165.0f, 60.0f, 95.0f, 55.0f, 44.0f, 72.0f, 8.0f, BUILDING_WHITE, BUILDING_BLUE);
 
-        // jump pad
+        // Pad marker; bounce behavior is not implemented yet.
         jumpPads.push_back({vec3(0.0f, 0.2f, -85.0f), vec3(7.0f, 0.4f, 7.0f), 0.0f});
 
         // crater
@@ -455,21 +483,19 @@ public:
 
     void initBoidYard()
     {
-        // Boids stay inside the outlined yard and avoid its four rock spheres.
-        // The surrounding city is scenery; camera AABB checks remain separate
-        // from the boid sphere checks.
+        // Robots use sphere collisions; the car and camera use static boxes.
         auto block = [&](vec3 position, vec3 size, Material material, bool solid) {
             buildings.push_back({position, size, material});
             if (solid) collision.addBox(position - size * 0.5f, position + size * 0.5f);
         };
-        // A flat test yard becomes the simple factory track in the final game.
+        // Yard floor and border strips.
         block(vec3(0, 0.02f, -5), vec3(76, 0.04f, 62), TRACK, false);
         block(vec3(-37.5f, 0.07f, -5), vec3(0.3f, 0.06f, 62), PAD, false);
         block(vec3(37.5f, 0.07f, -5), vec3(0.3f, 0.06f, 62), PAD, false);
         block(vec3(0, 0.07f, -35.5f), vec3(75, 0.06f, 0.3f), PAD, false);
         block(vec3(0, 0.07f, 25.5f), vec3(75, 0.06f, 0.3f), PAD, false);
 
-        // The factory is deliberately just a shed, a door, and two chimneys.
+        // Factory shed, door, and chimneys.
         block(vec3(0, 5, -44), vec3(30, 10, 12), BUILDING_DARK, true);
         block(vec3(0, 10.4f, -44), vec3(32, 0.8f, 14), BUILDING_BLUE, true);
         block(vec3(0, 3, -37.8f), vec3(10, 6, 0.2f), RUBBER, false);
@@ -484,18 +510,12 @@ public:
             vec3 minimum = position + moonRock->min * size;
             vec3 maximum = position + moonRock->max * size;
             collision.addBox(minimum, maximum);
-            // Half the bounding-box diagonal encloses every vertex, giving a
-            // conservative sphere even though the rock itself is not spherical.
+            // Half the box diagonal gives a sphere that encloses the rock.
             obstacles.push_back({0.5f * (minimum + maximum),
                                  length(0.5f * (maximum - minimum))});
         }
         flock.setObstacles(obstacles);
         flock.reset();
-        updateBoidTitle();
-        cout << "Boids: gold leader, teal followers, four rock obstacles.\n"
-             << "W/S: drive forward/reverse | A/D: steer | F: driving/free camera | T: reset car\n"
-             << "B: overview/previous view | P: pause robots | R: reset robots\n"
-             << "1: separation | 2: alignment | 3: follow leader\n";
     }
 
     void initGround()
@@ -566,9 +586,10 @@ public:
                 ambient = vec3(0.16f, 0.17f, 0.19f); diffuse = vec3(0.72f, 0.76f, 0.82f);
                 specular = vec3(0.25f); shine = 24.0f;
                 break;
-            case DOG:
-                ambient = vec3(0.14f, 0.085f, 0.04f); diffuse = vec3(0.62f, 0.34f, 0.13f);
-                specular = vec3(0.08f); shine = 8.0f;
+            case MARMOT:
+                // Use neutral material colors because the texture supplies the fur color.
+                ambient = vec3(0.3f); diffuse = vec3(0.9f);
+                specular = vec3(0.04f); shine = 8.0f;
                 break;
             case BUILDING_DARK: 
                 ambient = vec3(0.04f, 0.05f, 0.07f); diffuse = vec3(0.18f, 0.22f, 0.28f);
@@ -620,8 +641,7 @@ public:
 
     void drawRobots()
     {
-        // Reuse one cube mesh for a small hierarchy: body/head and swinging limbs.
-        // Body and limb transforms inherit position and heading from each robot's root.
+        // Body, head, and limbs share the robot's position and heading.
         const auto &robots = flock.getBoids();
         for (size_t i = 0; i < robots.size(); ++i) {
             const auto &robot = robots[i];
@@ -635,6 +655,7 @@ public:
             part(vec3(0, 1.15f, 0), vec3(0.9f, 1.0f, 0.55f), material);
             part(vec3(0, 1.9f, 0), vec3(0.7f, 0.6f, 0.6f), material);
             part(vec3(0, 1.95f, 0.31f), vec3(0.5f, 0.16f, 0.04f), RUBBER);
+            // Offset the walking cycle so the robots do not all step together.
             float gait = 0.35f * sin(robotAnimationTime * 6.0f + float(i) * 0.7f);
             for (float side : {-1.0f, 1.0f}) {
                 mat4 leg = translate(root, vec3(side * 0.25f, 0.65f, 0));
@@ -656,7 +677,7 @@ public:
         skyProg->bind();
         glUniformMatrix4fv(skyProg->getUniform("inversePV"), 1, GL_FALSE, value_ptr(inversePV));
         skyTexture->bind(skyProg->getUniform("Texture0"));
-        // Draw at the far depth without writing into the scene's depth buffer.
+        // Keep the sky behind the scene without writing depth.
         glDepthFunc(GL_LEQUAL);
         glDepthMask(GL_FALSE);
         glBindVertexArray(skyVAO);
@@ -672,6 +693,16 @@ public:
     {
         // The car model faces -Z at zero yaw.
         return vec3(-sin(carYaw), 0.0f, -cos(carYaw));
+    }
+
+    vec3 sparkSource() const
+    {
+        if (flock.getBoids().empty()) return vec3(0.0f);
+        const auto &leader = flock.getBoids().front();
+        vec3 forward = normalize(leader.velocity);
+        vec3 side(forward.z, 0.0f, -forward.x);
+        // Place the source at the leader's shoulder, rotated with its heading.
+        return leader.position + side * 0.65f + vec3(0, 0.55f, 0);
     }
 
     float carSurfaceHeight(const vec3 &position) const
@@ -691,29 +722,48 @@ public:
         return height;
     }
 
-    bool carIsBlocked(const vec3 &position) const
+    bool carIsBlocked(const vec3 &position, float yaw) const
     {
-        // A conservative box fits the car at any heading.
-        const float halfSize = 2.25f;
-        if (position.x - halfSize < collision.worldBoundsMin.x ||
-            position.x + halfSize > collision.worldBoundsMax.x ||
-            position.z - halfSize < collision.worldBoundsMin.y ||
-            position.z + halfSize > collision.worldBoundsMax.y) return true;
-        AABB bounds(position - vec3(halfSize, 0, halfSize),
-                    position + vec3(halfSize, 1.5f, halfSize));
+        // Rotate the car's measured box with its heading.
+        vec3 localCenter = 0.5f * (carLocalBounds.min + carLocalBounds.max);
+        vec3 half = 0.5f * (carLocalBounds.max - carLocalBounds.min);
+        float c = cos(yaw), s = sin(yaw);
+        vec3 center = position + vec3(c * localCenter.x + s * localCenter.z,
+                                      carGroundOffset + localCenter.y,
+                                      -s * localCenter.x + c * localCenter.z);
+        vec3 extent(abs(c) * half.x + abs(s) * half.z, half.y,
+                    abs(s) * half.x + abs(c) * half.z);
+        AABB bounds(center - extent, center + extent);
+        if (bounds.min.x < collision.worldBoundsMin.x ||
+            bounds.max.x > collision.worldBoundsMax.x ||
+            bounds.min.z < collision.worldBoundsMin.y ||
+            bounds.max.z > collision.worldBoundsMax.y) return true;
         for (const auto &box : collision.staticColliders) {
-            if (box.max.y > 0.5f && bounds.intersects(box)) return true;
+            if (box.max.y <= 0.5f || !bounds.intersects(box)) continue;
+            // Also check the car's side/forward axes. This rejects overlaps
+            // that only touch an empty corner of the outer world-space box.
+            vec3 delta = 0.5f * (box.min + box.max) - center;
+            vec3 boxHalf = 0.5f * (box.max - box.min);
+            if (abs(c * delta.x - s * delta.z) >
+                half.x + abs(c) * boxHalf.x + abs(s) * boxHalf.z) continue;
+            if (abs(s * delta.x + c * delta.z) >
+                half.z + abs(s) * boxHalf.x + abs(c) * boxHalf.z) continue;
+            return true;
         }
         return false;
     }
 
     void updateCar(float deltaTime)
     {
+        carBoosting = false;
         float throttle = float(keys[GLFW_KEY_W]) - float(keys[GLFW_KEY_S]);
         if (throttle == 0.0f || deltaTime <= 0.0f) return;
         float steering = float(keys[GLFW_KEY_A]) - float(keys[GLFW_KEY_D]);
         float speed = throttle > 0.0f ? 16.0f : 8.0f;
-        // Small movement steps prevent passing through thin obstacles.
+        // Either Shift key doubles driving speed.
+        bool boostHeld = keys[GLFW_KEY_LEFT_SHIFT] || keys[GLFW_KEY_RIGHT_SHIFT];
+        if (boostHeld) speed *= 2.0f;
+        // Small steps keep the boosted car from skipping thin obstacles.
         float remaining = std::min(deltaTime, 0.1f);
         while (remaining > 0.000001f) {
             float h = std::min(remaining, 1.0f / 120.0f);
@@ -721,9 +771,11 @@ public:
             vec3 forward(-sin(nextYaw), 0.0f, -cos(nextYaw));
             vec3 next = carPosition + forward * throttle * speed * h;
             next.y = carSurfaceHeight(next);
-            if (!collisionEnabled || !carIsBlocked(next)) {
+            if (!collisionEnabled || !carIsBlocked(next, nextYaw)) {
                 carPosition = next;
                 carYaw = nextYaw;
+                // Emit boost sparks only when the car actually moves.
+                carBoosting = boostHeld;
             }
             remaining -= h;
         }
@@ -748,12 +800,13 @@ public:
             robotAnimationTime += deltaTime;
         }
         if (drivingMode && !boidOverview && !inTour) updateCar(deltaTime);
+        else carBoosting = false;
 
         // Interactive light movement (Q/E)
         if (keys[GLFW_KEY_Q]) lightPosition.x -= 10.0f * deltaTime;
         if (keys[GLFW_KEY_E]) lightPosition.x += 10.0f * deltaTime;
 
-        // Expanded view distance for 400x400 world
+        // Far plane covers the 400x400 scene.
         mat4 projection = perspective(radians(45.0f), width / float(height), 0.1f, 550.0f);
         mat4 view;
 
@@ -771,7 +824,7 @@ public:
                 }
             }
 
-            // Any movement key press cancels the tour smoothly
+            // Movement keys cancel the camera tour.
             if (keys[GLFW_KEY_W] || keys[GLFW_KEY_S] || keys[GLFW_KEY_A] || keys[GLFW_KEY_D] ||
                 keys[GLFW_KEY_SPACE] || keys[GLFW_KEY_LEFT_SHIFT]) {
                 inTour = false;
@@ -781,8 +834,7 @@ public:
             cameraPosition = carPosition - forward * 10.0f + vec3(0, 5, 0);
             view = lookAt(cameraPosition, carPosition + forward * 3.0f + vec3(0, 1, 0), worldUp);
         } else {
-            // Free virtual camera exploration
-            // Direction from spherical coordinates (theta = yaw, phi = pitch)
+            // Convert yaw and pitch to the free-camera look direction.
             vec3 cameraDirection;
             cameraDirection.x = cos(theta) * cos(phi);
             cameraDirection.y = sin(phi);
@@ -817,6 +869,16 @@ public:
             view = lookAt(cameraPosition, lookAtPoint, worldUp);
         }
 
+        // Update particles with the current camera even when robots are paused.
+        sparks.setSource(sparkSource());
+        sparks.setCamera(view);
+        sparks.update(deltaTime, keys[GLFW_KEY_K]);
+        // Reuse the spark effect at the rear of the car during boost.
+        boostSparks.setSource(carPosition - carForward() * (carLocalBounds.max.z + 0.1f)
+                             + vec3(0, 0.4f, 0));
+        boostSparks.setCamera(view);
+        boostSparks.update(deltaTime, carBoosting);
+
         drawSky(projection, view);
         setFrame(prog, projection, view);
 
@@ -830,19 +892,6 @@ public:
         for (const auto &pad : jumpPads) {
             mat4 model = translate(mat4(1.0f), pad.position) * scale(mat4(1.0f), pad.scale);
             drawMesh(cube, model, PAD);
-        }
-
-        // draw car
-        mat4 carModel = translate(mat4(1.0f), carPosition + vec3(0, carGroundOffset, 0)) *
-                        rotate(mat4(1.0f), carYaw, worldUp);
-        for (const auto &part : car) drawMesh(part.mesh, carModel, part.material);
-
-        // draw dogs
-        for (const auto &d : sceneDogs) {
-            mat4 model = translate(mat4(1.0f), d.position) *
-                         rotate(mat4(1.0f), radians(d.yaw), vec3(0, 1, 0)) *
-                         scale(mat4(1.0f), d.scale) * dogTransform;
-            for (const auto &part : dog) drawMesh(part, model, DOG);
         }
 
         drawRobots();
@@ -867,13 +916,58 @@ public:
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, nullptr);
         glBindVertexArray(0);
         groundTexture->unbind();
+
+        mat4 carModel = translate(mat4(1.0f), carPosition + vec3(0, carGroundOffset, 0)) *
+                        rotate(mat4(1.0f), carYaw, worldUp);
+        glUniformMatrix4fv(texProg->getUniform("M"), 1, GL_FALSE, value_ptr(carModel));
+        carTexture->bind(texProg->getUniform("Texture0"));
+        for (const auto &part : car) {
+            setMaterial(texProg, part.material);
+            // Texture supplies the color; M only changes the paint brightness.
+            float shade = part.material == PAINT && darkPaint ? 0.45f : 1.0f;
+            glUniform3f(texProg->getUniform("MatAmb"), 0.22f * shade, 0.22f * shade, 0.22f * shade);
+            glUniform3f(texProg->getUniform("MatDif"), 0.8f * shade, 0.8f * shade, 0.8f * shade);
+            part.mesh->draw(texProg);
+        }
+        carTexture->unbind();
+
+        // Marmot uses the same texture shader as the car and ground.
+        setMaterial(texProg, MARMOT);
+        marmotTexture->bind(texProg->getUniform("Texture0"));
+        for (const auto &m : sceneMarmots) {
+            mat4 model = translate(mat4(1.0f), m.position) *
+                         rotate(mat4(1.0f), radians(m.yaw), worldUp) *
+                         scale(mat4(1.0f), m.scale) * marmotTransform;
+            glUniformMatrix4fv(texProg->getUniform("M"), 1, GL_FALSE, value_ptr(model));
+            for (const auto &part : marmot) part->draw(texProg);
+        }
+        marmotTexture->unbind();
         texProg->unbind();
+
+        // Draw sparks last. Test against scene depth, but do not write depth
+        // where the particle texture is transparent.
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_PROGRAM_POINT_SIZE);
+        partProg->bind();
+        glUniformMatrix4fv(partProg->getUniform("P"), 1, GL_FALSE, value_ptr(projection));
+        glUniformMatrix4fv(partProg->getUniform("V"), 1, GL_FALSE, value_ptr(view));
+        glUniform1f(partProg->getUniform("viewportHeight"), float(height));
+        sparkTexture->bind(partProg->getUniform("alphaTexture"));
+        sparks.drawMe(partProg);
+        boostSparks.drawMe(partProg);
+        sparkTexture->unbind();
+        partProg->unbind();
+        glDisable(GL_PROGRAM_POINT_SIZE);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
     }
 };
 
 int main(int argc, char *argv[])
 {
-    // Auto-detect resources directory: accept CLI argument, default to "resources", or fallback to "../resources"
+    // Accept a resource path, or look in resources/ and ../resources/.
     string resources = "resources";
     if (argc > 1) {
         resources = argv[1];

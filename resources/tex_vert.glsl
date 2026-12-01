@@ -18,8 +18,8 @@ void main()
     // Use the same view space as the untextured shader.
     vec4 position = V * M * vec4(vertPos, 1.0);
     EPos = position.xyz;
-    // The ground uses M = identity; the fragment shader restores normal length.
-    fragNor = (V * M * vec4(vertNor, 0.0)).xyz;
+    // Transform normals for both the ground and scaled props.
+    fragNor = transpose(inverse(mat3(V * M))) * vertNor;
     lightDir = (V * vec4(lightPos, 1.0)).xyz - EPos;
     vTexCoord = vertTex;
     gl_Position = P * position;

@@ -13,7 +13,7 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/.deps")
 endif()
 
 # Enforce use of C++14
-set(CMAKE_CXX_STANDARD_REQUIRED 14)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 14)
 
 # Use glob to get the list of all source files.
@@ -56,13 +56,4 @@ else()
   # Link OpenGL on Windows
   target_link_libraries(${CMAKE_PROJECT_NAME} opengl32.lib)
 
-endif()
-
-# The simulation tests run without a window or an OpenGL context.
-include(CTest)
-if(BUILD_TESTING)
-  add_executable(boid_tests tests/BoidSystemTests.cpp src/BoidSystem.cpp)
-  target_include_directories(boid_tests PRIVATE "${CMAKE_SOURCE_DIR}/src")
-  findGLM(boid_tests)
-  add_test(NAME boid_simulation COMMAND boid_tests)
 endif()

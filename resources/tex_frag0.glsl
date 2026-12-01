@@ -24,7 +24,7 @@ void main()
     if (diffuse > 0.0) {
         specular = pow(max(dot(N, H), 0.0), MatShine);
     }
-    // The image supplies surface color; GLSL still lights the ground per pixel.
+    // The image supplies surface color; lighting is computed per pixel.
     vec3 surfaceColor = texture(Texture0, vTexCoord).rgb;
     vec3 lighting = surfaceColor * (MatAmb + lightColor * MatDif * diffuse);
     Outcolor = vec4(lighting + lightColor * MatSpec * specular, 1.0);
