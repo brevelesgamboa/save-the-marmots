@@ -20,7 +20,7 @@ struct AABB
     {
     }
 
-    // Check if a point (with an optional collision sphere radius) penetrates this box
+    // Expand the box by the camera radius before checking its position.
     bool containsPoint(const glm::vec3 &pt, float radius = 0.0f) const
     {
         return (pt.x >= min.x - radius && pt.x <= max.x + radius) &&
@@ -50,7 +50,7 @@ public:
         staticColliders.emplace_back(min, max);
     }
 
-    // Check if candidate point collides with world limits or static colliders
+    // Camera checks against the ground, world edges, and static boxes.
     bool isColliding(const glm::vec3 &pos, float radius = 0.6f) const
     {
         // Ground and world boundary checks
@@ -66,7 +66,7 @@ public:
         return false;
     }
 
-    // Attempt to move from currentPos to desiredPos with axis-sliding collision resolution
+    // Move one axis at a time so the camera slides along blocked surfaces.
     glm::vec3 resolveMovement(const glm::vec3 &currentPos, const glm::vec3 &desiredPos, float radius = 0.6f) const
     {
         glm::vec3 resolved = currentPos;

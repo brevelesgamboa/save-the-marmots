@@ -12,8 +12,7 @@ constexpr float maxSpeed = 8.0f;
 constexpr float maxAcceleration = 18.0f;
 constexpr float separationDistance = 6.0f;
 constexpr float neighborDistance = 14.0f;
-// Robots move in the X/Z plane to stay on the factory track. Their sphere
-// centers are half a body above the ground.
+// Movement stays on X/Z; Y is the height of each collision sphere's center.
 constexpr float groundHeight = 1.1f;
 
 float lengthSquared(const glm::vec3 &v)
@@ -42,15 +41,12 @@ glm::vec3 rotateXZ(const glm::vec3 &v, float angle)
 
 glm::vec3 steer(const glm::vec3 &desiredVelocity, const glm::vec3 &velocity)
 {
-    // Steer toward the desired velocity. The gain controls turn response;
-    // the acceleration cap prevents abrupt turns.
+    // Limit steering acceleration to keep turns smooth.
     return limited((desiredVelocity - velocity) * 3.0f, maxAcceleration);
 }
 
-// Sweep the robot's sphere along a segment. Checking only its endpoint can miss
-// an obstacle when a frame takes longer than usual.
-// This is still a bounding-sphere test: compare the closest segment point to
-// the obstacle center using the sum of the robot and obstacle radii.
+// Predict contact along the movement segment using its closest point to the rock.
+// A collision occurs when the distance is less than the combined sphere radii.
 bool willHit(const glm::vec3 &from, const glm::vec3 &to, float radius,
              const BoidObstacle &obstacle)
 {
@@ -59,7 +55,7 @@ bool willHit(const glm::vec3 &from, const glm::vec3 &to, float radius,
     float t = squared > 0.000001f
         ? glm::clamp(glm::dot(obstacle.center - from, segment) / squared, 0.0f, 1.0f)
         : 0.0f;
-    // A small clearance avoids repeated contacts caused by floating-point error.
+    // Leave a small gap to avoid repeated contacts from rounding.
     float combinedRadius = radius + obstacle.radius + 0.05f;
     return lengthSquared(from + t * segment - obstacle.center)
         <= combinedRadius * combinedRadius;
@@ -97,15 +93,13 @@ void BoidSystem::reset(std::size_t count, std::uint32_t seed)
         Boid boid;
         bool placed = false;
         for (int attempt = 0; attempt < 2000 && !placed; ++attempt) {
-            // Start as a loose group near the entrance. Fall back to the whole
-            // yard when the requested flock cannot fit into the starting area.
+            // Try near the entrance first, then use the whole yard if needed.
             boid.position = attempt < 300
                 ? glm::vec3(randomFloat(-11.0f, 11.0f), groundHeight, randomFloat(6.0f, 21.0f))
                 : glm::vec3(randomFloat(boundsMin.x, boundsMax.x), groundHeight,
                             randomFloat(boundsMin.y, boundsMax.y));
             placed = canOccupy(boid.position, boid.radius);
-            // Keep robots apart at spawn. During motion, separation handles
-            // their spacing without a separate robot-to-robot collision response.
+            // Spawn without overlaps; separation handles spacing during movement.
             for (const auto &other : boids) {
                 float spacing = boid.radius + other.radius + 0.3f;
                 if (lengthSquared(boid.position - other.position) < spacing * spacing) {
@@ -131,9 +125,8 @@ glm::vec3 BoidSystem::flockAcceleration(std::size_t index) const
         glm::vec3 away = boid.position - boids[i].position;
         float squared = lengthSquared(away);
         if (squared < separationDistance * separationDistance) {
-            // away / distance² == normalize(away) / distance, so closer robots
-            // contribute more strongly to the separation direction.
-            // A deterministic escape direction also handles coincident robots.
+            // Closer neighbors push harder: away / distance squared.
+            // Pick a direction if two robots are at the same position.
             separation += squared > 0.000001f ? away / squared
                 : glm::vec3(index > i ? 1.0f : -1.0f, 0.0f, 0.0f);
         }
@@ -144,20 +137,18 @@ glm::vec3 BoidSystem::flockAcceleration(std::size_t index) const
     }
 
     glm::vec3 acceleration(0.0f);
-    // Combine weighted steering accelerations, expressed in world units/s².
+    // From reference: weight separation, alignment, and leader following.
     if (separationEnabled && lengthSquared(separation) > 0.000001f) {
         acceleration += 1.5f * steer(direction(separation, glm::vec3(1, 0, 0)) * maxSpeed,
                                      boid.velocity);
     }
     if (alignmentEnabled && neighborCount > 0) {
-        // Match average neighbor velocity, including speed, so robots can slow
-        // down together rather than always trying to reach maximum speed.
+        // Match the average velocity of nearby robots.
         acceleration += 0.3f * steer(alignment / float(neighborCount), boid.velocity);
     }
     if (leaderFollowingEnabled) {
         glm::vec3 towardLeader = boids.front().position - boid.position;
-        // Adding the leader's velocity lets nearby followers match its motion
-        // and reduces overshooting as they approach it.
+        // Match the leader's velocity while closing the gap to it.
         glm::vec3 desired = limited(boids.front().velocity + towardLeader * 1.2f, maxSpeed);
         acceleration += 0.2f * steer(desired, boid.velocity);
     }
@@ -166,8 +157,7 @@ glm::vec3 BoidSystem::flockAcceleration(std::size_t index) const
 
 glm::vec3 BoidSystem::obstacleAcceleration(const Boid &boid) const
 {
-    // Look ahead 0.65 seconds and steer sideways before contact for smoother
-    // turns. step() also checks the proposed move and redirects on collision.
+    // Look ahead 0.65 seconds and steer sideways before reaching a rock.
     glm::vec3 acceleration(0.0f);
     glm::vec3 forward = direction(boid.velocity, glm::vec3(0, 0, -1));
     glm::vec3 side(-forward.z, 0.0f, forward.x);
@@ -186,19 +176,16 @@ glm::vec3 BoidSystem::obstacleAcceleration(const Boid &boid) const
 
 void BoidSystem::step(float deltaTime)
 {
-    // Read the same snapshot for every robot; do not let update order affect
-    // the neighborhood forces seen by later robots in the vector.
+    // Use the same positions for every force calculation before swapping states.
     auto next = boids;
     for (std::size_t i = 0; i < boids.size(); ++i) {
         const auto &boid = boids[i];
         glm::vec3 acceleration = obstacleAcceleration(boid);
-        // The leader navigates on its own; only followers receive flock forces.
+        // Only followers receive the three flocking forces.
         if (i != 0) acceleration += flockAcceleration(i);
-        // Integrate in seconds using semi-implicit Euler: update velocity from
-        // acceleration, then use the new velocity to advance position.
+        // Update velocity first, then use it to move the robot.
         glm::vec3 velocity = boid.velocity + limited(acceleration, maxAcceleration) * deltaTime;
-        // Scene tuning: followers can catch the leader; a small minimum speed
-        // keeps walking/heading steady when opposing forces almost cancel.
+        // Followers can catch the leader; minimum speed keeps headings stable.
         float speed = i == 0 ? leaderSpeed : glm::clamp(glm::length(velocity), 1.5f, maxSpeed);
         velocity = direction(velocity, glm::vec3(0, 0, -1)) * speed;
 
@@ -206,20 +193,18 @@ void BoidSystem::step(float deltaTime)
         bool hitX = proposed.x < boundsMin.x + boid.radius || proposed.x > boundsMax.x - boid.radius;
         bool hitZ = proposed.z < boundsMin.y + boid.radius || proposed.z > boundsMax.y - boid.radius;
         if (hitX || hitZ) {
-            // Reflect the component pointing through the wall, then add a small
-            // random heading offset. Including radius keeps the whole robot in bounds.
+            // Bounce off the yard boundary with a small random turn.
             if (hitX) velocity.x = -velocity.x;
             if (hitZ) velocity.z = -velocity.z;
             velocity = rotateXZ(velocity, randomFloat(-0.18f, 0.18f));
-            // Randomness must never turn a boundary bounce back out of the yard.
+            // Keep the random turn pointed back into the yard.
             if (hitX) velocity.x = std::copysign(std::abs(velocity.x),
                 proposed.x < boundsMin.x + boid.radius ? 1.0f : -1.0f);
             if (hitZ) velocity.z = std::copysign(std::abs(velocity.z),
                 proposed.z < boundsMin.y + boid.radius ? 1.0f : -1.0f);
         }
 
-        // Predict a sphere collision, reflect away from the obstacle,
-        // then perturb the heading slightly to avoid repetitive bouncing.
+        // Reflect predicted rock contacts, then add a small random turn.
         for (const auto &obstacle : obstacles) {
             if (!willHit(boid.position, boid.position + velocity * deltaTime,
                          boid.radius, obstacle)) continue;
@@ -233,8 +218,7 @@ void BoidSystem::step(float deltaTime)
         }
 
         proposed = boid.position + velocity * deltaTime;
-        // A deflection from one obstacle might point toward another, or a wall.
-        // Reject that move rather than allowing the robot to penetrate geometry.
+        // A turn away from one rock can lead into another; reject blocked moves.
         bool clear = canOccupy(proposed, boid.radius);
         for (const auto &obstacle : obstacles) {
             if (willHit(boid.position, proposed, boid.radius, obstacle)) clear = false;
@@ -248,9 +232,7 @@ void BoidSystem::step(float deltaTime)
 void BoidSystem::update(float deltaTime)
 {
     if (!std::isfinite(deltaTime) || deltaTime <= 0.0f || boids.empty()) return;
-    // Small substeps stabilize steering and collision prediction at low FPS.
-    // Limit a stalled frame to 0.1 seconds of simulation, deliberately slowing
-    // time during a long stall instead of jumping robots across the scene.
+    // Cap long frames at 0.1 seconds and split them into 1/120-second steps.
     float remaining = std::min(deltaTime, 0.1f);
     while (remaining > 0.000001f) {
         float h = std::min(remaining, 1.0f / 120.0f);

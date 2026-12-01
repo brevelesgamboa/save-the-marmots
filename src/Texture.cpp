@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <iostream>
+#include <stdexcept>
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
@@ -25,12 +26,10 @@ void Texture::init()
 	// Load texture
 	int w, h, ncomps;
 	stbi_set_flip_vertically_on_load(true);
-	unsigned char *data = stbi_load(filename.c_str(), &w, &h, &ncomps, 0);
+	// Load PNGs as RGB to match the upload format used by the reference.
+	unsigned char *data = stbi_load(filename.c_str(), &w, &h, &ncomps, 3);
 	if(!data) {
-		cerr << filename << " not found" << endl;
-	}
-	if(ncomps != 3) {
-		cerr << filename << " must have 3 components (RGB)" << endl;
+		throw std::runtime_error("Could not load texture: " + filename);
 	}
 	if((w & (w - 1)) != 0 || (h & (h - 1)) != 0) {
 		cerr << filename << " must be a power of 2" << endl;
