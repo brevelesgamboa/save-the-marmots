@@ -138,21 +138,23 @@ void Shape::draw(const shared_ptr<Program> prog) const
 	CHECKED_GL_CALL(glBindBuffer(GL_ARRAY_BUFFER, posBufID));
 	CHECKED_GL_CALL(glVertexAttribPointer(h_pos, 3, GL_FLOAT, GL_FALSE, 0, (const void *)0));
 
-	// Bind normal buffer
-	h_nor = prog->getAttribute("vertNor");
-	if (h_nor != -1 && norBufID != 0)
+	// Bind normal buffer when the active shader uses normals.
+	if (norBufID != 0 && prog->hasAttribute("vertNor"))
 	{
-		GLSL::enableVertexAttribArray(h_nor);
-		CHECKED_GL_CALL(glBindBuffer(GL_ARRAY_BUFFER, norBufID));
-		CHECKED_GL_CALL(glVertexAttribPointer(h_nor, 3, GL_FLOAT, GL_FALSE, 0, (const void *)0));
+		h_nor = prog->getAttribute("vertNor");
+		if (h_nor != -1)
+		{
+			GLSL::enableVertexAttribArray(h_nor);
+			CHECKED_GL_CALL(glBindBuffer(GL_ARRAY_BUFFER, norBufID));
+			CHECKED_GL_CALL(glVertexAttribPointer(h_nor, 3, GL_FLOAT, GL_FALSE, 0, (const void *)0));
+		}
 	}
 
-	if (texBufID != 0)
+	if (texBufID != 0 && prog->hasAttribute("vertTex"))
 	{
-		// Bind texcoords buffer
+		// Bind texcoords buffer only when the active shader defines vertTex.
 		h_tex = prog->getAttribute("vertTex");
-
-		if (h_tex != -1 && texBufID != 0)
+		if (h_tex != -1)
 		{
 			GLSL::enableVertexAttribArray(h_tex);
 			CHECKED_GL_CALL(glBindBuffer(GL_ARRAY_BUFFER, texBufID));

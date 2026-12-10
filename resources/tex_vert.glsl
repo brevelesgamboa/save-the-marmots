@@ -7,6 +7,8 @@ uniform mat4 P;
 uniform mat4 V;
 uniform mat4 M;
 uniform vec3 lightPos;
+uniform vec3 uvBoxScale = vec3(1.0);
+uniform float uvTileSize = 0.0;
 
 out vec2 vTexCoord;
 out vec3 fragNor;
@@ -21,6 +23,12 @@ void main()
     // Transform normals for both the ground and scaled props.
     fragNor = transpose(inverse(mat3(V * M))) * vertNor;
     lightDir = (V * vec4(lightPos, 1.0)).xyz - EPos;
-    vTexCoord = vertTex;
+    vec2 uv = vertTex;
+    if (uvTileSize > 0.0) {
+        vec3 n = abs(vertNor);
+        vec2 faceSize = n.y > 0.5 ? uvBoxScale.xz : (n.x > 0.5 ? uvBoxScale.zy : uvBoxScale.xy);
+        uv *= faceSize / uvTileSize;
+    }
+    vTexCoord = uv;
     gl_Position = P * position;
 }

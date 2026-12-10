@@ -12,7 +12,7 @@ void main()
     vec4 eyePosition = V * vec4(vertPos, 1.0);
     gl_Position = P * eyePosition;
     // Scale point size with distance; point sprites already face the camera.
-    gl_PointSize = clamp(0.14 * viewportHeight * P[1][1]
-                        / (2.0 * max(-eyePosition.z, 0.1)), 1.0, 32.0);
+    gl_PointSize = clamp(0.18 * viewportHeight * P[1][1]
+                        / (2.0 * max(-eyePosition.z, 0.1)), 2.5, 36.0);
     particleColor = vertColor;
 }
