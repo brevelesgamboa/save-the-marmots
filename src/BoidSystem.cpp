@@ -60,6 +60,79 @@ bool willHit(const glm::vec3 &from, const glm::vec3 &to, float radius,
     return lengthSquared(from + t * segment - obstacle.center)
         <= combinedRadius * combinedRadius;
 }
+
+glm::vec3 boxAwayNormalXZ(const glm::vec3 &pos, const AABB &box)
+{
+    float cx = glm::clamp(pos.x, box.min.x, box.max.x);
+    float cz = glm::clamp(pos.z, box.min.z, box.max.z);
+    glm::vec3 away(pos.x - cx, 0.0f, pos.z - cz);
+    if (lengthSquared(away) > 0.000001f) {
+        return glm::normalize(away);
+    }
+    // Inside footprint: push toward the nearest horizontal wall.
+    float left = std::abs(pos.x - box.min.x);
+    float right = std::abs(box.max.x - pos.x);
+    float back = std::abs(pos.z - box.min.z);
+    float front = std::abs(box.max.z - pos.z);
+    float minGap = std::min(std::min(left, right), std::min(back, front));
+    if (minGap == left) return glm::vec3(-1.0f, 0.0f, 0.0f);
+    if (minGap == right) return glm::vec3(1.0f, 0.0f, 0.0f);
+    if (minGap == back) return glm::vec3(0.0f, 0.0f, -1.0f);
+    return glm::vec3(0.0f, 0.0f, 1.0f);
+}
+
+bool hitsBoxXZ(const glm::vec3 &pos, float radius, const AABB &box)
+{
+    if (box.max.y <= 0.5f) return false;
+    float cx = glm::clamp(pos.x, box.min.x, box.max.x);
+    float cz = glm::clamp(pos.z, box.min.z, box.max.z);
+    float dx = pos.x - cx;
+    float dz = pos.z - cz;
+    float gap = radius + 0.05f;
+    return (dx * dx + dz * dz) <= gap * gap;
+}
+
+bool willHitBox(const glm::vec3 &from, const glm::vec3 &to, float radius, const AABB &box)
+{
+    if (box.max.y <= 0.5f) return false;
+    glm::vec3 mid = 0.5f * (from + to);
+    return hitsBoxXZ(from, radius, box) || hitsBoxXZ(mid, radius, box) || hitsBoxXZ(to, radius, box);
+}
+
+void bounceVelocityXZ(glm::vec3 &velocity, const glm::vec3 &awayNormal,
+                      float speed, float turnOffset)
+{
+    velocity = glm::dot(velocity, awayNormal) < 0.0f
+        ? glm::reflect(velocity, awayNormal)
+        : awayNormal * speed;
+    velocity = rotateXZ(velocity, turnOffset);
+    if (glm::dot(velocity, awayNormal) < 0.1f * speed) {
+        velocity = awayNormal * speed;
+    }
+}
+}
+
+void BoidSystem::setBounds(const glm::vec2 &minXZ, const glm::vec2 &maxXZ)
+{
+    boundsMin = minXZ;
+    boundsMax = maxXZ;
+}
+
+void BoidSystem::setSpawnBounds(const glm::vec2 &minXZ, const glm::vec2 &maxXZ)
+{
+    spawnMin = minXZ;
+    spawnMax = maxXZ;
+    hasCustomSpawnBounds = true;
+}
+
+void BoidSystem::setSurfaceHeight(const SurfaceHeight &fn)
+{
+    surfaceHeight = fn;
+}
+
+float BoidSystem::heightAt(float x, float z) const
+{
+    return surfaceHeight ? surfaceHeight(x, z) : 0.0f;
 }
 
 float BoidSystem::randomFloat(float minimum, float maximum)
@@ -72,6 +145,23 @@ void BoidSystem::setObstacles(const std::vector<BoidObstacle> &newObstacles)
     obstacles = newObstacles;
 }
 
+void BoidSystem::setBoxObstacles(const std::vector<AABB> &boxes)
+{
+    boxObstacles = boxes;
+}
+
+std::vector<glm::vec3> BoidSystem::destroyInContact(const OrientedBox &carBounds)
+{
+    std::vector<glm::vec3> bursts;
+    auto survivors = std::remove_if(boids.begin(), boids.end(), [&](const Boid &boid) {
+        if (!carBounds.intersectsCircle(boid.position, boid.contactRadius)) return false;
+        bursts.push_back(boid.position);
+        return true;
+    });
+    boids.erase(survivors, boids.end());
+    return bursts;
+}
+
 bool BoidSystem::canOccupy(const glm::vec3 &position, float radius) const
 {
     if (position.x < boundsMin.x + radius || position.x > boundsMax.x - radius ||
@@ -81,23 +171,35 @@ bool BoidSystem::canOccupy(const glm::vec3 &position, float radius) const
     for (const auto &obstacle : obstacles) {
         if (willHit(position, position, radius, obstacle)) return false;
     }
+    for (const auto &box : boxObstacles) {
+        if (hitsBoxXZ(position, radius, box)) return false;
+    }
     return true;
+}
+
+void BoidSystem::reset()
+{
+    reset(defaultCount, defaultSeed);
 }
 
 void BoidSystem::reset(std::size_t count, std::uint32_t seed)
 {
+    defaultCount = count;
+    defaultSeed = seed;
     random.seed(seed);
     boids.clear();
     float heading = randomFloat(-pi, pi);
     for (std::size_t i = 0; i < count; ++i) {
         Boid boid;
+        boid.contactRadius = (i == 0) ? 1.15f : 1.05f;
         bool placed = false;
         for (int attempt = 0; attempt < 2000 && !placed; ++attempt) {
-            // Try near the entrance first, then use the whole yard if needed.
-            boid.position = attempt < 300
-                ? glm::vec3(randomFloat(-11.0f, 11.0f), groundHeight, randomFloat(6.0f, 21.0f))
-                : glm::vec3(randomFloat(boundsMin.x, boundsMax.x), groundHeight,
-                            randomFloat(boundsMin.y, boundsMax.y));
+            bool useSpawnBox = hasCustomSpawnBounds && attempt < 300;
+            float x = useSpawnBox ? randomFloat(spawnMin.x, spawnMax.x)
+                                  : randomFloat(boundsMin.x, boundsMax.x);
+            float z = useSpawnBox ? randomFloat(spawnMin.y, spawnMax.y)
+                                  : randomFloat(boundsMin.y, boundsMax.y);
+            boid.position = glm::vec3(x, heightAt(x, z) + groundHeight, z);
             placed = canOccupy(boid.position, boid.radius);
             // Spawn without overlaps; separation handles spacing during movement.
             for (const auto &other : boids) {
@@ -157,19 +259,29 @@ glm::vec3 BoidSystem::flockAcceleration(std::size_t index) const
 
 glm::vec3 BoidSystem::obstacleAcceleration(const Boid &boid) const
 {
-    // Look ahead 0.65 seconds and steer sideways before reaching a rock.
+    // Look ahead 0.65 seconds and steer sideways before reaching a rock or building.
     glm::vec3 acceleration(0.0f);
     glm::vec3 forward = direction(boid.velocity, glm::vec3(0, 0, -1));
     glm::vec3 side(-forward.z, 0.0f, forward.x);
+    glm::vec3 lookAhead = boid.position + boid.velocity * 0.65f;
+
     for (const auto &obstacle : obstacles) {
-        if (!willHit(boid.position, boid.position + boid.velocity * 0.65f,
-                     boid.radius + 0.5f, obstacle)) continue;
+        if (!willHit(boid.position, lookAhead, boid.radius + 0.5f, obstacle)) continue;
         glm::vec3 away = boid.position - obstacle.center;
         away.y = 0.0f;
         float sign = glm::dot(away, side) >= 0.0f ? 1.0f : -1.0f;
         glm::vec3 desired = direction(forward + 2.0f * sign * side,
                                       -forward) * glm::length(boid.velocity);
         acceleration += 1.8f * steer(desired, boid.velocity);
+    }
+
+    for (const auto &box : boxObstacles) {
+        if (!willHitBox(boid.position, lookAhead, boid.radius + 0.8f, box)) continue;
+        glm::vec3 away = boxAwayNormalXZ(boid.position, box);
+        float sign = glm::dot(away, side) >= 0.0f ? 1.0f : -1.0f;
+        glm::vec3 desired = direction(forward + 2.0f * sign * side,
+                                      away) * glm::length(boid.velocity);
+        acceleration += 2.0f * steer(desired, boid.velocity);
     }
     return acceleration;
 }
@@ -183,8 +295,10 @@ void BoidSystem::step(float deltaTime)
         glm::vec3 acceleration = obstacleAcceleration(boid);
         // Only followers receive the three flocking forces.
         if (i != 0) acceleration += flockAcceleration(i);
+        acceleration.y = 0.0f;
         // Update velocity first, then use it to move the robot.
         glm::vec3 velocity = boid.velocity + limited(acceleration, maxAcceleration) * deltaTime;
+        velocity.y = 0.0f;
         // Followers can catch the leader; minimum speed keeps headings stable.
         float speed = i == 0 ? leaderSpeed : glm::clamp(glm::length(velocity), 1.5f, maxSpeed);
         velocity = direction(velocity, glm::vec3(0, 0, -1)) * speed;
@@ -193,35 +307,42 @@ void BoidSystem::step(float deltaTime)
         bool hitX = proposed.x < boundsMin.x + boid.radius || proposed.x > boundsMax.x - boid.radius;
         bool hitZ = proposed.z < boundsMin.y + boid.radius || proposed.z > boundsMax.y - boid.radius;
         if (hitX || hitZ) {
-            // Bounce off the yard boundary with a small random turn.
+            // Bounce off the patrol boundary with a small random turn.
             if (hitX) velocity.x = -velocity.x;
             if (hitZ) velocity.z = -velocity.z;
             velocity = rotateXZ(velocity, randomFloat(-0.18f, 0.18f));
-            // Keep the random turn pointed back into the yard.
+            // Keep the random turn pointed back inside the bounds.
             if (hitX) velocity.x = std::copysign(std::abs(velocity.x),
                 proposed.x < boundsMin.x + boid.radius ? 1.0f : -1.0f);
             if (hitZ) velocity.z = std::copysign(std::abs(velocity.z),
                 proposed.z < boundsMin.y + boid.radius ? 1.0f : -1.0f);
         }
 
-        // Reflect predicted rock contacts, then add a small random turn.
+        // Reflect predicted rock and building contacts with a small turn away from the wall.
         for (const auto &obstacle : obstacles) {
             if (!willHit(boid.position, boid.position + velocity * deltaTime,
                          boid.radius, obstacle)) continue;
             glm::vec3 away = boid.position - obstacle.center;
             away.y = 0.0f;
             away = direction(away, -direction(velocity, glm::vec3(0, 0, -1)));
-            velocity = glm::dot(velocity, away) < 0.0f
-                ? glm::reflect(velocity, away) : away * speed;
-            velocity = rotateXZ(velocity, randomFloat(-0.22f, 0.22f));
-            if (glm::dot(velocity, away) < 0.1f * speed) velocity = away * speed;
+            bounceVelocityXZ(velocity, away, speed, randomFloat(-0.22f, 0.22f));
+        }
+        for (const auto &box : boxObstacles) {
+            if (!willHitBox(boid.position, boid.position + velocity * deltaTime,
+                            boid.radius, box)) continue;
+            bounceVelocityXZ(velocity, boxAwayNormalXZ(boid.position, box),
+                             speed, randomFloat(-0.22f, 0.22f));
         }
 
         proposed = boid.position + velocity * deltaTime;
-        // A turn away from one rock can lead into another; reject blocked moves.
+        proposed.y = heightAt(proposed.x, proposed.z) + groundHeight;
+        // Reject moves blocked by rocks or buildings.
         bool clear = canOccupy(proposed, boid.radius);
         for (const auto &obstacle : obstacles) {
             if (willHit(boid.position, proposed, boid.radius, obstacle)) clear = false;
+        }
+        for (const auto &box : boxObstacles) {
+            if (willHitBox(boid.position, proposed, boid.radius, box)) clear = false;
         }
         next[i].position = clear ? proposed : boid.position;
         next[i].velocity = velocity;

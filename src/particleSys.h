@@ -9,39 +9,42 @@
 
 class Program;
 
-class ParticleSorter
-{
-public:
-    bool operator()(const std::shared_ptr<Particle> &a,
-                    const std::shared_ptr<Particle> &b) const
-    {
-        // From reference: sort by camera-space Z, farthest first.
-        return (C * glm::vec4(a->getPosition(), 1.0f)).z
-             < (C * glm::vec4(b->getPosition(), 1.0f)).z;
-    }
-    glm::mat4 C{1.0f};
-};
-
 class particleSys
 {
 public:
-    explicit particleSys(glm::vec3 source);
+    explicit particleSys(glm::vec3 source, int count = 300,
+                         ParticleStyle style = ParticleStyle::BURST);
     ~particleSys();
+    particleSys(const particleSys &) = delete;
+    particleSys &operator=(const particleSys &) = delete;
+
     void gpuSetup();
     void drawMe(const std::shared_ptr<Program> &prog);
     void update(float deltaTime, bool emitting);
     void reSet();
-    void setCamera(const glm::mat4 &camera) { sorter.C = camera; }
+    void clear();
+    void emitBurstAt(const glm::vec3 &source, int count, ParticleStyle burstStyle);
+    void setCamera(const glm::mat4 &camera) { viewMatrix = camera; }
     void setSource(glm::vec3 source) { start = source; }
 
 private:
-    static constexpr int numP = 300;
-    std::vector<std::shared_ptr<Particle>> particles;
+    struct SortEntry
+    {
+        float camZ;
+        int idx;
+    };
+
+    int numP = 300;
+    int activeCount = 0;
+    int spawnCursor = 0;
+    ParticleStyle style = ParticleStyle::BURST;
+    std::vector<Particle> particles;
     float t = 0.0f; // System time in seconds; reSet() starts a new burst.
     glm::vec3 g{0.0f, -9.8f, 0.0f};
     glm::vec3 start;
-    ParticleSorter sorter;
-    GLfloat points[numP * 3]{};
-    GLfloat pointColors[numP * 4]{};
+    glm::mat4 viewMatrix{1.0f};
+    std::vector<SortEntry> sortScratch;
+    std::vector<GLfloat> points;
+    std::vector<GLfloat> pointColors;
     GLuint vertArrObj = 0, vertBuffObj = 0, colorBuffObj = 0;
 };

@@ -1,5 +1,7 @@
 # Save the Marmots
 
+CS 4710 final project. Drive around two cities and surrounding hills, pick up flying marmots (up to 3 on your roof), and deliver them to the orange pad while dodging robot lasers and meteors.
+
 ## Build and Run
 
 Requires CMake, GLFW 3, GLM, and OpenGL 3.3+.
@@ -12,27 +14,16 @@ cmake --build build
 
 ## Controls
 
-- **W/S** Drive; **A/D** steer; **Shift** boost with sparks.
-- **F** Switch driving/free camera; **T** reset car.
-- Free camera: **WASD** move, **mouse** look, **Space/Ctrl** up/down, **Left Shift** faster.
-- **B** Robot overview; **G** camera tour.
-- **P** Pause/resume robots; **R** reset robots.
-- **1/2/3** Toggle separation/alignment/leader following.
-- **K** Robot sparks; hold for continuous emission.
-- **C** Toggle collisions; **Q/E** move light; **M** change paint; **Esc** exit.
-
-## Features & Notes
-
-Textured car and marmot with robot flocking. Robots follow a leader, stay apart,
-match direction, and avoid four rocks. Sparks have different colors, fall, fade,
-and respawn.
-
-## Planned Next
-
-Car/robot hit detection, then procedural terrain, bounce pads, and meteor waves.
+- `WASD` drive / reverse / steer
+- `Shift` boost, `Space` drift, `V` jump
+- `Mouse / Arrows` move camera (`Right-Click` to reset)
+- `1 / 2 / 3` Normal, Hard, or Very Hard on the start menu (`Enter` / `Space` to play, `H` toggle help)
+- `R` retry seed, `N` new terrain seed, `T` reset car, `U` mute music, `Esc` quit
+- `F1` dev mode (`9` camera lab, `Tab`/`[`/`]`/`-`/`=`/`Backspace` camera tuner, `0` final stretch, `F`/`B`/`G` cameras, `C` collision, `P` pause bots)
 
 ## Credits
 
-- Scene/particle starter and spark opacity texture by Z. Wood, S. Sueda, and I. Dunn.
-- Honda Fit 3D model created in Blender.
+- Starter framework and spark texture by Z. Wood, S. Sueda, and I. Dunn.
+- Car model and marmot model created in Blender.
 - Space skybox texture from [OpenGameArt](https://opengameart.org/content/seamless-space-backgrounds).
+- Audio playback via [miniaudio](https://miniaud.io) (MIT-0 / public domain).
