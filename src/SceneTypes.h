@@ -6,6 +6,13 @@
 
 class Shape;
 
+enum class GameDifficulty
+{
+    NORMAL,
+    HARD,
+    VERY_HARD
+};
+
 enum Material
 {
     PAINT,
@@ -68,4 +75,6 @@ struct MarmotPath
     float scale = 1.2f;
     float hoverHeight = 1.6f;
     float phase = 0.0f;
+    float pickupRadius = 3.2f;
+    float pickupHeightAbove = 2.8f;
 };

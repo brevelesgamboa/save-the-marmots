@@ -19,6 +19,8 @@ void MarmotSystem::reset(const std::vector<MarmotPath> &paths, const SurfaceHeig
         m.hoverHeight = cfg.hoverHeight;
         m.phase = cfg.phase;
         m.speed = cfg.speed;
+        m.pickupRadius = cfg.pickupRadius;
+        m.pickupHeightAbove = cfg.pickupHeightAbove;
 
         glm::vec2 start = m.waypoints[0];
         float groundY = surfaceHeight ? surfaceHeight(start.x, start.y) : 0.0f;
@@ -88,9 +90,9 @@ bool contactsCar(const OrientedBox &carBounds, const MarmotAgent &m)
     if (!m.active) return false;
     float carBottom = carBounds.center.y - carBounds.halfExtents.y;
     float carTop = carBounds.center.y + carBounds.halfExtents.y;
-    if (carTop < m.position.y - 1.4f || carBottom > m.position.y + 2.8f) return false;
+    if (carTop < m.position.y - 1.4f || carBottom > m.position.y + m.pickupHeightAbove) return false;
     glm::vec3 checkPt(m.position.x, carBounds.center.y, m.position.z);
-    return carBounds.intersectsCircle(checkPt, 3.2f);
+    return carBounds.intersectsCircle(checkPt, m.pickupRadius);
 }
 }
 
@@ -113,6 +115,22 @@ void MarmotSystem::restore(std::size_t index)
     if (index < marmots.size()) {
         marmots[index].active = true;
     }
+}
+
+std::size_t MarmotSystem::deactivateExcess(std::size_t keepActiveCount)
+{
+    std::size_t currentActive = activeCount();
+    if (currentActive <= keepActiveCount) return 0;
+
+    std::size_t toDisable = currentActive - keepActiveCount;
+    std::size_t disabled = 0;
+    for (auto &m : marmots) {
+        if (!m.active) continue;
+        m.active = false;
+        ++disabled;
+        if (disabled >= toDisable) break;
+    }
+    return disabled;
 }
 
 std::vector<glm::vec3> MarmotSystem::findContacts(const OrientedBox &carBounds) const

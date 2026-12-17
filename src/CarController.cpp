@@ -16,8 +16,9 @@ constexpr float boostMax = 100.0f;
 constexpr float boostDrainRate = 40.0f;
 constexpr float boostRechargeRate = 10.0f;
 constexpr float boostResumeThreshold = 25.0f;
-constexpr float gravity = 12.0f;
-constexpr float jumpSpeed = 11.5f;
+constexpr float gravity = 25.0f;
+constexpr float fallGravity = 40.0f;
+constexpr float jumpSpeed = 16.5f;
 constexpr float braking = 50.0f;
 constexpr float coastDeceleration = 8.0f;
 constexpr float steeringResponse = 18.0f;
@@ -133,9 +134,18 @@ void CarController::collideWithMover(const glm::vec3 &obstaclePosition,
     }
 }
 
+void CarController::addBoost(float amount)
+{
+    if (amount <= 0.0f) return;
+    boostFuel = std::min(boostMax, boostFuel + amount);
+    if (boostFuel >= boostResumeThreshold) {
+        boostExhausted = false;
+    }
+}
+
 void CarController::applyBoostPad()
 {
-    boostFuel = std::min(boostMax, boostFuel + 60.0f);
+    addBoost(60.0f);
     boostExhausted = false;
     padBoostTimer = 0.85f;
     glm::vec3 fwd = forward();
@@ -175,7 +185,8 @@ glm::vec3 CarController::stepVerticalMotion(float h, const glm::vec3 &nextXZ, fl
 {
     glm::vec3 next = nextXZ;
     auto advanceAirborne = [&](float initialVy) {
-        verticalVelocity = initialVy - gravity * h;
+        float g = initialVy < 0.0f ? fallGravity : gravity;
+        verticalVelocity = initialVy - g * h;
         next.y = position.y + verticalVelocity * h;
         if (next.y <= nextGround) {
             next.y = nextGround;
@@ -200,6 +211,8 @@ glm::vec3 CarController::stepVerticalMotion(float h, const glm::vec3 &nextXZ, fl
         return next;
     }
 
+    // Driving over a hill crest: if we were climbing uphill (prevClimbVy > 2.5) and the ground starts
+    // dropping away, launch into airtime with that upward speed instead of gluing the car to the slope.
     float prevClimbTime = climbTime;
     float prevClimbVy = smoothClimbVy;
     climbTime = 0.0f;
@@ -335,6 +348,8 @@ void CarController::stepSubstep(float h, float throttle, const CarInput &input,
     if (!collisionEnabled || !collision.blocksVehicle(boundsAt(position, nextYaw))) yaw = nextYaw;
 
     // Heading and movement are separate so tire grip removes lateral slip smoothly.
+    // Splitting velocity into forward and sideways components lets drifting drop sideways friction
+    // while keeping forward speed until you release handbrake.
     glm::vec3 heading = forward();
     glm::vec3 right(-heading.z, 0.0f, heading.x);
     if (grounded) {

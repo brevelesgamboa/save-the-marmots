@@ -8,7 +8,8 @@ enum class ParticleStyle
     BURST,
     JETPACK,
     METEOR_TRAIL,
-    ROCKET_JUMP
+    ROCKET_JUMP,
+    DRIFT_SMOKE
 };
 
 class Particle

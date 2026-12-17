@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -20,6 +22,7 @@
 #include "Bezier.h"
 #include "BoidSystem.h"
 #include "CarController.h"
+#include "ChaseCamera.h"
 #include "Collision.h"
 #include "GLSL.h"
 #include "HudText.h"
@@ -27,6 +30,7 @@
 #include "Level.h"
 #include "MarmotSystem.h"
 #include "MeteorSystem.h"
+#include "MusicSystem.h"
 #include "particleSys.h"
 #include "Program.h"
 #include "SceneTypes.h"
@@ -79,12 +83,36 @@ public:
     float crashCooldown = 0.0f;
     float outOfBoundsCooldown = 0.0f;
     float boostPadCooldown = 0.0f;
+    bool wasBoosting = false;
+    static constexpr float damageFlashDuration = 0.25f;
+    float damageFlashTimer = 0.0f;
+    GameDifficulty difficulty = GameDifficulty::NORMAL;
+    bool showStartOverlay = true;
+    bool devMode = false;
+    bool cameraLabMode = false;
+    int selectedCamParam = 0;
+    static constexpr int numCamParams = 7;
+    std::uint32_t worldSeed = 4710u;
+    float runTimer = 0.0f;
+    bool runStarted = false;
+    float bestTimeNormal = 0.0f;
+    bool hasBestNormal = false;
+    float bestTimeHard = 0.0f;
+    bool hasBestHard = false;
+    float bestTimeVeryHard = 0.0f;
+    bool hasBestVeryHard = false;
+    bool newRecord = false;
+    bool runCompleted = false;
+    int robotsSmashed = 0;
+    int hitsTaken = 0;
+    int fullDeliveries = 0;
 
     Level level;
     Terrain terrain;
     MarmotSystem marmotSystem;
     LaserSystem laserSystem;
     MeteorSystem meteorSystem;
+    MusicSystem musicSystem;
     HudText hud;
     string hudBanner;
     float hudBannerTimer = 0.0f;
@@ -104,8 +132,10 @@ public:
     float meteorTrailCarry = 0.0f;
     float jumpJetTimer = 0.0f;
     float jumpJetCarry = 0.0f;
+    float driftSparkCarry = 0.0f;
 
-    // Free-camera position and look angles.
+    // Free-camera and controllable driving chase camera state.
+    ChaseCamera chaseCamera;
     vec3 cameraPosition = vec3(-74.0f, 6.0f, 70.0f);
     const vec3 worldUp = vec3(0.0f, 1.0f, 0.0f);
     float phi = radians(-8.0f);    // Pitch: look up/down
@@ -167,6 +197,34 @@ public:
             else if (action == GLFW_RELEASE) keys[key] = false;
         }
         if (action == GLFW_PRESS) {
+            if (key == GLFW_KEY_F1) {
+                setDevMode(!devMode);
+                return;
+            }
+            if (key == GLFW_KEY_H) {
+                showStartOverlay = !showStartOverlay;
+                firstMouse = true;
+                return;
+            }
+            if (showStartOverlay) {
+                if (key == GLFW_KEY_1) {
+                    selectDifficulty(GameDifficulty::NORMAL);
+                } else if (key == GLFW_KEY_2) {
+                    selectDifficulty(GameDifficulty::HARD);
+                } else if (key == GLFW_KEY_3) {
+                    selectDifficulty(GameDifficulty::VERY_HARD);
+                } else if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER ||
+                           key == GLFW_KEY_SPACE) {
+                    showStartOverlay = false;
+                    firstMouse = true;
+                } else if (key == GLFW_KEY_U) {
+                    musicSystem.toggleMute();
+                    cout << "Music: " << (musicSystem.isMuted() ? "muted" : "unmuted") << endl;
+                } else if (key == GLFW_KEY_ESCAPE) {
+                    glfwSetWindowShouldClose(window, GL_TRUE);
+                }
+                return;
+            }
             if (key == GLFW_KEY_W || key == GLFW_KEY_A || key == GLFW_KEY_S ||
                 key == GLFW_KEY_D || key == GLFW_KEY_SPACE || key == GLFW_KEY_LEFT_CONTROL) {
                 boidOverview = false;
@@ -176,19 +234,48 @@ public:
                 case GLFW_KEY_ESCAPE:
                     glfwSetWindowShouldClose(window, GL_TRUE);
                     break;
+                case GLFW_KEY_T:
+                    vehicle.reset(level.carSpawnPosition, level.carSpawnYaw);
+                    carVisualUp = worldUp;
+                    chaseCamera.snapViewOnly();
+                    boostPadCooldown = 0.0f;
+                    jumpJetTimer = 0.0f;
+                    jumpJetCarry = 0.0f;
+                    cout << "Car reset." << endl;
+                    break;
+                case GLFW_KEY_R:
+                    startFreshRun(false, worldSeed);
+                    cout << "Retried round on seed " << worldSeed << "." << endl;
+                    break;
+                case GLFW_KEY_N:
+                {
+                    cameraLabMode = false;
+                    std::uint32_t nextSeed = (worldSeed * 1664525u + 1013904223u) % 90000u + 10000u;
+                    startFreshRun(true, nextSeed);
+                    cout << "Generated new terrain seed " << worldSeed << "." << endl;
+                    break;
+                }
+                case GLFW_KEY_U:
+                    musicSystem.toggleMute();
+                    cout << "Music: " << (musicSystem.isMuted() ? "muted" : "unmuted") << endl;
+                    break;
                 case GLFW_KEY_G:
+                    if (!devMode) break;
                     boidOverview = false;
                     inTour = !inTour;
                     if (inTour) initTour();
                     break;
                 case GLFW_KEY_C:
+                    if (!devMode) break;
                     collisionEnabled = !collisionEnabled;
                     cout << "Collision detection: " << (collisionEnabled ? "ON" : "OFF") << endl;
                     break;
                 case GLFW_KEY_M:
+                    if (!devMode) break;
                     darkPaint = !darkPaint;
                     break;
                 case GLFW_KEY_F:
+                    if (!devMode) break;
                     drivingMode = !drivingMode;
                     boidOverview = false;
                     inTour = false;
@@ -196,45 +283,77 @@ public:
                     if (!drivingMode) {
                         theta = radians(-90.0f) - vehicle.getYaw();
                         phi = radians(-18.0f);
+                    } else {
+                        chaseCamera.snapViewOnly();
                     }
                     cout << "Camera: " << (drivingMode ? "driving" : "free camera") << endl;
                     break;
-                case GLFW_KEY_T:
-                    vehicle.reset(level.carSpawnPosition, level.carSpawnYaw);
-                    carVisualUp = worldUp;
-                    boostPadCooldown = 0.0f;
-                    jumpJetTimer = 0.0f;
-                    jumpJetCarry = 0.0f;
-                    cout << "Car reset." << endl;
-                    break;
                 case GLFW_KEY_B:
+                    if (!devMode) break;
                     boidOverview = !boidOverview;
                     inTour = false;
                     cout << "Camera: " << (boidOverview ? "overview" : "previous view") << endl;
                     break;
                 case GLFW_KEY_K:
+                    if (!devMode || !hasAnyRobots()) break;
                     // K is the manual robot-spark demo.
-                    if (!hasAnyRobots()) break;
                     sparks.setSource(sparkSource());
                     sparks.reSet();
                     cout << "Spark burst (hold K for continuous emission)." << endl;
                     break;
                 case GLFW_KEY_P:
+                    if (!devMode) break;
                     boidsPaused = !boidsPaused;
                     cout << "Robots: " << (boidsPaused ? "paused" : "running") << endl;
                     break;
-                case GLFW_KEY_R:
-                    for (auto &f : flocks) f.reset();
-                    marmotSystem.reset(level.marmotPaths, [this](float x, float z) {
-                        return surfaceAt(x, z);
-                    });
-                    roofMarmotIndices.clear();
-                    rescuedMarmots = 0;
-                    resetRoundState(true);
-                    robotAnimationTime = 0.0f;
-                    cout << "Robots, marmots, and score reset." << endl;
+                case GLFW_KEY_9:
+                    if (!devMode) break;
+                    cameraLabMode = !cameraLabMode;
+                    startFreshRun(true, worldSeed);
+                    if (cameraLabMode) {
+                        hudBanner = "DEV CAMERA LAB! DRIVE N/W/E/S TO TEST HILLS, CRATER, MOGULS";
+                        hudBannerTimer = 4.0f;
+                    }
+                    cout << "Camera lab: " << (cameraLabMode ? "ON" : "OFF") << endl;
+                    break;
+                case GLFW_KEY_LEFT_BRACKET:
+                    if (!devMode) break;
+                    selectedCamParam = (selectedCamParam + numCamParams - 1) % numCamParams;
+                    break;
+                case GLFW_KEY_RIGHT_BRACKET:
+                case GLFW_KEY_TAB:
+                    if (!devMode) break;
+                    selectedCamParam = (selectedCamParam + 1) % numCamParams;
+                    break;
+                case GLFW_KEY_MINUS:
+                    if (!devMode) break;
+                    adjustCameraParam(-1);
+                    break;
+                case GLFW_KEY_EQUAL:
+                    if (!devMode) break;
+                    adjustCameraParam(1);
+                    break;
+                case GLFW_KEY_BACKSPACE:
+                    if (!devMode) break;
+                    chaseCamera.resetDefaults(difficulty == GameDifficulty::VERY_HARD);
+                    printCameraParams();
+                    break;
+                case GLFW_KEY_0:
+                    if (!devMode || runCompleted || cameraLabMode) break;
+                    {
+                        size_t targetLeft = finalTenThreshold();
+                        size_t skipped = marmotSystem.deactivateExcess(targetLeft);
+                        if (skipped > 0) {
+                            rescuedMarmots += static_cast<int>(skipped);
+                            hudBanner = "DEV: FINAL STRETCH TRIGGERED!";
+                            hudBannerTimer = 3.0f;
+                            cout << "Dev: skipped " << skipped << " marmots -> "
+                                 << targetLeft << " left." << endl;
+                        }
+                    }
                     break;
                 case GLFW_KEY_1:
+                    if (!devMode) break;
                     // 1/2/3 let each flocking force be shown separately.
                     for (auto &f : flocks) f.separationEnabled = !f.separationEnabled;
                     if (!flocks.empty()) {
@@ -242,12 +361,14 @@ public:
                     }
                     break;
                 case GLFW_KEY_2:
+                    if (!devMode) break;
                     for (auto &f : flocks) f.alignmentEnabled = !f.alignmentEnabled;
                     if (!flocks.empty()) {
                         cout << "Alignment: " << (flocks.front().alignmentEnabled ? "ON" : "OFF") << endl;
                     }
                     break;
                 case GLFW_KEY_3:
+                    if (!devMode) break;
                     for (auto &f : flocks) f.leaderFollowingEnabled = !f.leaderFollowingEnabled;
                     if (!flocks.empty()) {
                         cout << "Leader following: " << (flocks.front().leaderFollowingEnabled ? "ON" : "OFF") << endl;
@@ -257,7 +378,13 @@ public:
         }
     }
 
-    void mouseCallback(GLFWwindow *, int, int, int) override {}
+    void mouseCallback(GLFWwindow *, int button, int action, int) override
+    {
+        if (action == GLFW_PRESS && button == GLFW_MOUSE_BUTTON_RIGHT &&
+            !showStartOverlay && drivingMode && !boidOverview && !inTour) {
+            chaseCamera.reset(difficulty == GameDifficulty::VERY_HARD);
+        }
+    }
 
     void cursorPosCallback(GLFWwindow *, double x, double y) override
     {
@@ -274,7 +401,12 @@ public:
         lastMouseX = x;
         lastMouseY = y;
 
-        if (boidOverview || drivingMode || inTour) return;
+        if (showStartOverlay || boidOverview || inTour) return;
+        if (drivingMode) {
+            chaseCamera.addMouseOrbit(-deltaX * mouseSensitivity * 0.85f,
+                                      -deltaY * mouseSensitivity * 0.70f);
+            return;
+        }
 
         theta += deltaX * mouseSensitivity;
         // Limit pitch so the camera cannot flip over.
@@ -333,12 +465,25 @@ public:
         return std::min(emitCount, maxPerStep);
     }
 
+    static string formatTime(float seconds)
+    {
+        int tenthsTotal = std::max(0, static_cast<int>(std::floor(seconds * 10.0f + 0.5f)));
+        int mins = tenthsTotal / 600;
+        int secs = (tenthsTotal / 10) % 60;
+        int tenths = tenthsTotal % 10;
+        char buf[24];
+        std::snprintf(buf, sizeof(buf), "%d:%02d.%d", mins, secs, tenths);
+        return string(buf);
+    }
+
     void resetRoundState(bool clearHud)
     {
         health = 100;
         crashCooldown = 0.0f;
         outOfBoundsCooldown = 0.0f;
         boostPadCooldown = 0.0f;
+        wasBoosting = false;
+        damageFlashTimer = 0.0f;
         laserSystem.reset(flocks.size());
         meteorSystem.reset();
         marmotJetPool.clear();
@@ -349,10 +494,211 @@ public:
         meteorTrailCarry = 0.0f;
         jumpJetTimer = 0.0f;
         jumpJetCarry = 0.0f;
+        driftSparkCarry = 0.0f;
         if (clearHud) {
             hudBanner.clear();
             hudBannerTimer = 0.0f;
         }
+    }
+
+    size_t finalTenThreshold() const
+    {
+        return difficulty == GameDifficulty::NORMAL ? 9u : 10u;
+    }
+
+    bool isFinalTenActive() const
+    {
+        size_t activeNow = marmotSystem.activeCount();
+        return activeNow <= finalTenThreshold() && (activeNow > 0 || !roofMarmotIndices.empty());
+    }
+
+    static const char *difficultyLabel(GameDifficulty mode)
+    {
+        switch (mode) {
+            case GameDifficulty::NORMAL:    return "NORMAL";
+            case GameDifficulty::HARD:      return "HARD";
+            case GameDifficulty::VERY_HARD: return "VERY HARD";
+        }
+        return "NORMAL";
+    }
+
+    bool currentHasBest() const
+    {
+        switch (difficulty) {
+            case GameDifficulty::NORMAL:    return hasBestNormal;
+            case GameDifficulty::HARD:      return hasBestHard;
+            case GameDifficulty::VERY_HARD: return hasBestVeryHard;
+        }
+        return false;
+    }
+
+    float currentBestTime() const
+    {
+        switch (difficulty) {
+            case GameDifficulty::NORMAL:    return bestTimeNormal;
+            case GameDifficulty::HARD:      return bestTimeHard;
+            case GameDifficulty::VERY_HARD: return bestTimeVeryHard;
+        }
+        return 0.0f;
+    }
+
+    void recordBestTime(float elapsed)
+    {
+        float *slot = &bestTimeNormal;
+        bool *has = &hasBestNormal;
+        if (difficulty == GameDifficulty::HARD) {
+            slot = &bestTimeHard;
+            has = &hasBestHard;
+        } else if (difficulty == GameDifficulty::VERY_HARD) {
+            slot = &bestTimeVeryHard;
+            has = &hasBestVeryHard;
+        }
+        if (!*has || elapsed < *slot) {
+            *slot = elapsed;
+            *has = true;
+            newRecord = true;
+        }
+    }
+
+    void printCameraParams() const
+    {
+        const ChaseCameraParams &p = chaseCamera.getParams();
+        cout << "CamParams -> dist=" << p.distance
+             << " pitchDeg=" << p.pitchDeg
+             << " slopeFollow=" << p.slopeFollow
+             << " lookAhead=" << p.lookAheadGain
+             << " baseFov=" << p.baseFovDeg
+             << " climbFovBoost=" << p.climbFovBoostDeg
+             << " autoRecenter=" << (p.autoRecenter ? "ON" : "OFF") << endl;
+    }
+
+    void adjustCameraParam(int dir)
+    {
+        ChaseCameraParams p = chaseCamera.getParams();
+        struct FloatSpec {
+            float *field;
+            float step;
+            float lo;
+            float hi;
+        };
+        FloatSpec specs[] = {
+            {&p.distance,         0.5f,  6.0f,  20.0f},
+            {&p.pitchDeg,         1.5f,  6.0f,  45.0f},
+            {&p.slopeFollow,      0.05f, 0.0f,  1.30f},
+            {&p.lookAheadGain,    0.05f, 0.0f,  1.00f},
+            {&p.baseFovDeg,       2.0f,  35.0f, 75.0f},
+            {&p.climbFovBoostDeg, 2.0f,  0.0f,  35.0f}
+        };
+        if (selectedCamParam >= 0 && selectedCamParam < 6) {
+            FloatSpec &s = specs[selectedCamParam];
+            *s.field = glm::clamp(*s.field + static_cast<float>(dir) * s.step, s.lo, s.hi);
+        } else if (selectedCamParam == 6) {
+            p.autoRecenter = !p.autoRecenter;
+        }
+        chaseCamera.setParams(p, selectedCamParam == 1);
+        printCameraParams();
+    }
+
+    void setDevMode(bool enabled)
+    {
+        bool leavingCamLab = !enabled && cameraLabMode;
+        devMode = enabled;
+        if (!devMode) {
+            cameraLabMode = false;
+            drivingMode = true;
+            boidOverview = false;
+            inTour = false;
+            boidsPaused = false;
+            collisionEnabled = true;
+        }
+        if (leavingCamLab) {
+            startFreshRun(true, worldSeed);
+        }
+        cout << "Dev mode: " << (devMode ? "ON" : "OFF") << endl;
+    }
+
+    void selectDifficulty(GameDifficulty nextMode)
+    {
+        bool wasLab = cameraLabMode;
+        if (difficulty == nextMode && !wasLab) return;
+        difficulty = nextMode;
+        cameraLabMode = false;
+        startFreshRun(true, worldSeed);
+        cout << "Difficulty: " << difficultyLabel(difficulty) << endl;
+    }
+
+    void rebuildWorld(std::uint32_t seed)
+    {
+        worldSeed = seed;
+        if (cameraLabMode) {
+            terrain.generateCameraLab();
+            terrain.gpuSetup();
+            collision.worldBoundsMin = glm::vec2(-252.0f, -252.0f);
+            collision.worldBoundsMax = glm::vec2(252.0f, 252.0f);
+            collision.groundHeight = [this](float x, float z) {
+                return terrain.heightAt(x, z);
+            };
+            level.buildCameraLab(AABB(moonRock->min, moonRock->max), rockCollisionTriangles,
+                                 terrain, collision);
+        } else {
+            float hillScale = 1.0f;
+            if (difficulty == GameDifficulty::HARD) {
+                hillScale = 1.6f;
+            } else if (difficulty == GameDifficulty::VERY_HARD) {
+                hillScale = 3.6f;
+            }
+            terrain.generate(worldSeed, level.collectFlatZones(), 480.0f, 320, hillScale,
+                             level.collectTerrainCraters(worldSeed, difficulty));
+            terrain.gpuSetup();
+
+            // Keep collision border out at the outer visual terrain skirt (~480),
+            // while leaving anything past +-315 unblocked so OOB meteor strikes (plus passive ticks on Normal) punish crossing it.
+            collision.worldBoundsMin = glm::vec2(-470.0f, -470.0f);
+            collision.worldBoundsMax = glm::vec2(470.0f, 470.0f);
+            collision.groundHeight = [this](float x, float z) {
+                return terrain.heightAt(x, z);
+            };
+            level.build(AABB(moonRock->min, moonRock->max), rockCollisionTriangles,
+                        terrain, collision, worldSeed, difficulty);
+        }
+
+        flocks.clear();
+        flocks.resize(level.robotGroups.size());
+        for (size_t i = 0; i < level.robotGroups.size(); ++i) {
+            const auto &cfg = level.robotGroups[i];
+            auto &group = flocks[i];
+            group.setBounds(cfg.boundsMin, cfg.boundsMax);
+            if (cfg.hasCustomSpawn) group.setSpawnBounds(cfg.spawnMin, cfg.spawnMax);
+            group.setSurfaceHeight([this](float x, float z) { return surfaceAt(x, z); });
+            group.setObstacles(level.rockObstacles);
+            group.setBoxObstacles(collision.staticColliders);
+            group.reset(cfg.count, cfg.seed);
+        }
+    }
+
+    void startFreshRun(bool newSeed, std::uint32_t seed)
+    {
+        if (newSeed) {
+            rebuildWorld(seed);
+        } else {
+            for (auto &f : flocks) f.reset();
+        }
+        vehicle.reset(level.carSpawnPosition, level.carSpawnYaw);
+        carVisualUp = worldUp;
+        chaseCamera.reset(difficulty == GameDifficulty::VERY_HARD);
+        marmotSystem.reset(level.marmotPaths, [this](float x, float z) { return surfaceAt(x, z); });
+        roofMarmotIndices.clear();
+        rescuedMarmots = 0;
+        runTimer = 0.0f;
+        runStarted = false;
+        newRecord = false;
+        runCompleted = false;
+        robotsSmashed = 0;
+        hitsTaken = 0;
+        fullDeliveries = 0;
+        robotAnimationTime = 0.0f;
+        resetRoundState(true);
+        musicSystem.reset();
     }
 
     void init(const string &resources)
@@ -398,6 +744,7 @@ public:
         }
 
         hud.init(resources);
+        musicSystem.init(resources);
 
         skyProg = make_shared<Program>();
         skyProg->setShaderNames(resources + "/sky_vert.glsl", resources + "/sky_frag.glsl");
@@ -434,6 +781,7 @@ public:
                                    vector<tinyobj::material_t> &materials)
     {
         vector<tinyobj::shape_t> shapes;
+        materials.clear();
         string error;
         string materialDirectory = resources + "/";
         bool loaded = tinyobj::LoadObj(shapes, materials, error,
@@ -532,39 +880,7 @@ public:
         }
         if (rocket.empty()) throw runtime_error("rocket.obj contains no triangles.");
 
-        terrain.generate(4710u, level.collectFlatZones(), 480.0f, 320);
-        terrain.gpuSetup();
-
-        // Keep collision border out at the outer visual terrain skirt (~480),
-        // while leaving anything past +-315 unblocked so meteors & hazard ticks punish crossing it.
-        collision.worldBoundsMin = glm::vec2(-470.0f, -470.0f);
-        collision.worldBoundsMax = glm::vec2(470.0f, 470.0f);
-        collision.groundHeight = [this](float x, float z) {
-            return terrain.heightAt(x, z);
-        };
-        level.build(AABB(moonRock->min, moonRock->max), rockCollisionTriangles,
-                    terrain, collision);
-
-        vehicle.reset(level.carSpawnPosition, level.carSpawnYaw);
-        carVisualUp = worldUp;
-        roofMarmotIndices.clear();
-        rescuedMarmots = 0;
-
-        marmotSystem.reset(level.marmotPaths, [this](float x, float z) { return surfaceAt(x, z); });
-
-        flocks.clear();
-        flocks.resize(level.robotGroups.size());
-        for (size_t i = 0; i < level.robotGroups.size(); ++i) {
-            const auto &cfg = level.robotGroups[i];
-            auto &group = flocks[i];
-            group.setBounds(cfg.boundsMin, cfg.boundsMax);
-            if (cfg.hasCustomSpawn) group.setSpawnBounds(cfg.spawnMin, cfg.spawnMax);
-            group.setSurfaceHeight([this](float x, float z) { return surfaceAt(x, z); });
-            group.setObstacles(level.rockObstacles);
-            group.setBoxObstacles(collision.staticColliders);
-            group.reset(cfg.count, cfg.seed);
-        }
-        resetRoundState(true);
+        startFreshRun(true, 4710u);
     }
 
     void setMaterial(const shared_ptr<Program> &shader, Material material)
@@ -694,8 +1010,10 @@ public:
             for (size_t i = 0; i < robots.size(); ++i) {
                 const auto &robot = robots[i];
                 float heading = atan2(robot.velocity.x, robot.velocity.z);
+                float robotScale = (i == 0) ? 1.50f : 1.30f;
                 mat4 root = translate(mat4(1.0f), robot.position - vec3(0, 1.1f, 0)) *
-                            rotate(mat4(1.0f), heading, worldUp);
+                            rotate(mat4(1.0f), heading, worldUp) *
+                            scale(mat4(1.0f), vec3(robotScale));
                 Material material = i == 0 ? LEADER : ROBOT;
                 auto part = [&](const mat4 &frame, vec3 center, vec3 size, Material surface) {
                     drawMesh(cube, translate(frame, center) * scale(mat4(1.0f), size), surface);
@@ -750,19 +1068,83 @@ public:
         }
     }
 
-    void draw2dMarmotMarkers(int width, int height, const mat4 &projection,
-                             const mat4 &view, const vec3 &carPos, bool finalTen) const
+    void draw2dMarker(int width, int height, const mat4 &projection, const mat4 &view,
+                      const vec3 &worldAnchor, const vec4 &color, const vec4 &outlineColor,
+                      float scaleFactor) const
     {
-        if (static_cast<int>(roofMarmotIndices.size()) >= maxRoofMarmots) return;
-        constexpr float indicatorRangeSq = 65.0f * 65.0f;
         constexpr float marginX = 48.0f;
         constexpr float marginTop = 44.0f;
         constexpr float marginBottom = 42.0f;
-        constexpr float halfSize = 12.0f;
-        constexpr float border = 3.5f;
-        constexpr float coreHalf = 3.5f;
+        const float halfSize = 12.0f * scaleFactor;
+        const float border = 3.5f * scaleFactor;
+        const float coreHalf = 3.5f * scaleFactor;
         const float cx = width * 0.5f;
         const float cy = height * 0.5f;
+
+        // Project 3D world point to 2D screen pixels. If the marker is behind the camera (viewPos.z >= -0.1)
+        // or outside the margins, project along screen center direction onto the edge border box.
+        vec4 viewPos = view * vec4(worldAnchor, 1.0f);
+        float sx = cx;
+        float sy = cy;
+        bool onScreen = false;
+        if (viewPos.z < -0.1f) {
+            vec4 clip = projection * viewPos;
+            if (std::abs(clip.w) > 0.0001f) {
+                sx = ((clip.x / clip.w) * 0.5f + 0.5f) * width;
+                sy = (0.5f - (clip.y / clip.w) * 0.5f) * height;
+                onScreen = sx >= marginX && sx <= width - marginX &&
+                           sy >= marginTop && sy <= height - marginBottom;
+            }
+        }
+
+        if (!onScreen) {
+            // Clamp off-screen or behind-camera markers to the viewport border.
+            float dirX = viewPos.z < -0.1f ? (sx - cx) : viewPos.x;
+            float dirY = viewPos.z < -0.1f ? (sy - cy) : -viewPos.y;
+            if (std::abs(dirX) < 0.0001f && std::abs(dirY) < 0.0001f) dirY = 1.0f;
+            float tx = std::abs(dirX) > 1e-5f
+                ? ((dirX > 0.0f ? (width - marginX - cx) : (cx - marginX)) / std::abs(dirX))
+                : 1e9f;
+            float ty = std::abs(dirY) > 1e-5f
+                ? ((dirY > 0.0f ? (height - marginBottom - cy) : (cy - marginTop)) / std::abs(dirY))
+                : 1e9f;
+            float s = std::min(tx, ty);
+            sx = cx + dirX * s;
+            sy = cy + dirY * s;
+            if (sx < 944.0f && sy < 136.0f) {
+                sy = 136.0f;
+            }
+        }
+
+        float size = halfSize * 2.0f;
+        float pad = 2.0f;
+        hud.drawBox(sx - halfSize - pad, sy - halfSize - pad, size + pad * 2.0f, size + pad * 2.0f, outlineColor);
+        hud.drawBox(sx - halfSize, sy - halfSize, size, size, color);
+        hud.drawBox(sx - halfSize + border, sy - halfSize + border,
+                    size - border * 2.0f, size - border * 2.0f, outlineColor);
+        hud.drawBox(sx - coreHalf, sy - coreHalf, coreHalf * 2.0f, coreHalf * 2.0f, color);
+
+        if (onScreen) {
+            constexpr float tickW = 4.0f;
+            constexpr float tickH = 8.0f;
+            hud.drawBox(sx - tickW * 0.5f - 1.0f, sy + halfSize, tickW + 2.0f, tickH + 2.0f, outlineColor);
+            hud.drawBox(sx - tickW * 0.5f, sy + halfSize + 1.0f, tickW, tickH, color);
+        }
+    }
+
+    void draw2dMarmotMarkers(int width, int height, const mat4 &projection,
+                             const mat4 &view, const vec3 &carPos, bool finalTen) const
+    {
+        if (!roofMarmotIndices.empty()) {
+            const vec4 darkOrange(0.14f, 0.05f, 0.01f, 0.88f);
+            const vec4 brightOrange(1.0f, 0.56f, 0.08f, 0.98f);
+            draw2dMarker(width, height, projection, view,
+                         level.carSpawnPosition + vec3(0.0f, 3.0f, 0.0f),
+                         brightOrange, darkOrange, 1.2f);
+        }
+
+        if (static_cast<int>(roofMarmotIndices.size()) >= maxRoofMarmots) return;
+        constexpr float indicatorRangeSq = 65.0f * 65.0f;
         const vec4 darkOutline(0.01f, 0.08f, 0.02f, 0.86f);
         const vec4 brightGreen(0.18f, 1.0f, 0.34f, 0.98f);
 
@@ -772,55 +1154,9 @@ public:
             float dzW = m.position.z - carPos.z;
             float distSqXZ = dxW * dxW + dzW * dzW;
             if (!finalTen && distSqXZ > indicatorRangeSq) continue;
-
-            vec3 worldAnchor = m.position + vec3(0.0f, 2.5f, 0.0f);
-            vec4 viewPos = view * vec4(worldAnchor, 1.0f);
-            float sx = cx;
-            float sy = cy;
-            bool onScreen = false;
-            if (viewPos.z < -0.1f) {
-                vec4 clip = projection * viewPos;
-                if (std::abs(clip.w) > 0.0001f) {
-                    sx = ((clip.x / clip.w) * 0.5f + 0.5f) * width;
-                    sy = (0.5f - (clip.y / clip.w) * 0.5f) * height;
-                    onScreen = sx >= marginX && sx <= width - marginX &&
-                               sy >= marginTop && sy <= height - marginBottom;
-                }
-            }
-
-            if (!onScreen) {
-                // Clamp off-screen or behind-camera markers to the viewport border.
-                float dirX = viewPos.z < -0.1f ? (sx - cx) : viewPos.x;
-                float dirY = viewPos.z < -0.1f ? (sy - cy) : -viewPos.y;
-                if (std::abs(dirX) < 0.0001f && std::abs(dirY) < 0.0001f) dirY = 1.0f;
-                float tx = std::abs(dirX) > 1e-5f
-                    ? ((dirX > 0.0f ? (width - marginX - cx) : (cx - marginX)) / std::abs(dirX))
-                    : 1e9f;
-                float ty = std::abs(dirY) > 1e-5f
-                    ? ((dirY > 0.0f ? (height - marginBottom - cy) : (cy - marginTop)) / std::abs(dirY))
-                    : 1e9f;
-                float s = std::min(tx, ty);
-                sx = cx + dirX * s;
-                sy = cy + dirY * s;
-                if (sx < 860.0f && sy < 116.0f) {
-                    sy = 116.0f;
-                }
-            }
-
-            float size = halfSize * 2.0f;
-            float pad = 2.0f;
-            hud.drawBox(sx - halfSize - pad, sy - halfSize - pad, size + pad * 2.0f, size + pad * 2.0f, darkOutline);
-            hud.drawBox(sx - halfSize, sy - halfSize, size, size, brightGreen);
-            hud.drawBox(sx - halfSize + border, sy - halfSize + border,
-                        size - border * 2.0f, size - border * 2.0f, darkOutline);
-            hud.drawBox(sx - coreHalf, sy - coreHalf, coreHalf * 2.0f, coreHalf * 2.0f, brightGreen);
-
-            if (onScreen) {
-                constexpr float tickW = 4.0f;
-                constexpr float tickH = 8.0f;
-                hud.drawBox(sx - tickW * 0.5f - 1.0f, sy + halfSize, tickW + 2.0f, tickH + 2.0f, darkOutline);
-                hud.drawBox(sx - tickW * 0.5f, sy + halfSize + 1.0f, tickW, tickH, brightGreen);
-            }
+            draw2dMarker(width, height, projection, view,
+                         m.position + vec3(0.0f, 2.5f, 0.0f),
+                         brightGreen, darkOutline, 1.0f);
         }
     }
 
@@ -863,8 +1199,8 @@ public:
             const auto &leader = f.getBoids().front();
             vec3 forward = normalize(leader.velocity);
             vec3 side(forward.z, 0.0f, -forward.x);
-            // Place the source at the leader's shoulder, rotated with its heading.
-            return leader.position + side * 0.65f + vec3(0, 0.55f, 0);
+            // Place the source at the scaled leader's shoulder, rotated with its heading.
+            return leader.position + side * 0.98f + vec3(0, 1.15f, 0);
         }
         return vec3(0.0f);
     }
@@ -877,6 +1213,10 @@ public:
         input.boost = keys[GLFW_KEY_LEFT_SHIFT] || keys[GLFW_KEY_RIGHT_SHIFT];
         input.handbrake = keys[GLFW_KEY_SPACE];
         input.jump = keys[GLFW_KEY_V];
+        if (!runStarted && (input.throttle != 0.0f || input.steering != 0.0f ||
+                            input.boost || input.handbrake || input.jump)) {
+            runStarted = true;
+        }
         vehicle.update(deltaTime, input, collision,
                        [this](const vec3 &position) {
                            return level.surfaceHeightAt(position, terrain);
@@ -892,17 +1232,22 @@ public:
 
     void applyCarDamage(int amount, const string &banner, float duration)
     {
+        if (runCompleted) return;
+        ++hitsTaken;
+        damageFlashTimer = damageFlashDuration;
         health = std::max(0, health - amount);
         if (health == 0) {
             explodeRobot(vehicle.getPosition() + vec3(0.0f, 1.0f, 0.0f));
             vehicle.reset(level.carSpawnPosition, level.carSpawnYaw);
             carVisualUp = worldUp;
+            chaseCamera.snapViewOnly();
             for (size_t idx : roofMarmotIndices) {
                 marmotSystem.restore(idx);
             }
             roofMarmotIndices.clear();
+            runTimer += 60.0f;
             resetRoundState(false);
-            hudBanner = "OUT OF HEALTH! RESPAWNED AT PAD!";
+            hudBanner = "OUT OF HEALTH! +1:00 PENALTY! RESPAWNED AT PAD!";
             hudBannerTimer = 4.0f;
         } else {
             hudBanner = banner;
@@ -922,20 +1267,33 @@ public:
             marmotSystem.update(h, surface);
             if (driving) {
                 updateCar(h);
+                bool boostingNow = vehicle.isBoosting();
+                if (boostingNow && !wasBoosting) {
+                    musicSystem.playBoost();
+                }
+                wasBoosting = boostingNow;
+                float camYawKey = float(keys[GLFW_KEY_LEFT]) - float(keys[GLFW_KEY_RIGHT]);
+                // Match FPS/mouse-look vertical sign: Down raises camera overhead, Up lowers angle toward sky.
+                float camPitchKey = float(keys[GLFW_KEY_DOWN]) - float(keys[GLFW_KEY_UP]);
+                chaseCamera.addKeyOrbit(camYawKey, camPitchKey, h);
                 if (vehicle.consumeJump()) {
                     jumpSparks.emitBurstAt(vehicle.getPosition() + vec3(0.0f, 0.25f, 0.0f),
                                            55, ParticleStyle::ROCKET_JUMP);
                     jumpJetTimer = 0.24f;
                 }
             }
-            if (!boidsPaused) {
+            if (!boidsPaused && !cameraLabMode) {
                 laserSystem.update(h, flocks, vehicle.getPosition(),
                                    driving && collisionEnabled, collision, surface, collisionEnabled);
+                if (laserSystem.consumeShotFired()) {
+                    musicSystem.playLaser();
+                }
                 if (driving && collisionEnabled) {
                     OrientedBox carBounds = vehicle.boundsAt(vehicle.getPosition(), vehicle.getYaw());
                     vec3 laserHitPos;
                     if (laserSystem.consumeCarHit(carBounds, surface, laserHitPos)) {
                         explodeRobot(laserHitPos);
+                        musicSystem.playCrash();
                         applyCarDamage(10, "LASER HIT! -10 HP", 2.5f);
                     }
                 }
@@ -944,13 +1302,13 @@ public:
                 vec3 carPosNow = vehicle.getPosition();
                 bool carOutOfBounds = driving &&
                     std::max(std::abs(carPosNow.x), std::abs(carPosNow.z)) > 315.0f;
-                size_t activeNow = marmotSystem.activeCount();
-                bool finalTen = activeNow <= 10 && (activeNow > 0 || !roofMarmotIndices.empty());
+                bool finalTen = isFinalTenActive();
+                bool fastEscalation = (difficulty == GameDifficulty::NORMAL);
 
                 vector<vec3> meteorImpacts;
                 meteorSystem.update(h, surface, meteorImpacts, savedProgress,
                                     carPosNow, vehicle.getVelocity(), carOutOfBounds,
-                                    finalTen, &collision);
+                                    finalTen, &collision, fastEscalation);
                 for (const vec3 &impact : meteorImpacts) {
                     explodeRobot(impact, 36);
                 }
@@ -960,6 +1318,7 @@ public:
                     int meteorDamage = 10;
                     if (meteorSystem.consumeCarHit(carBounds, meteorHitPos, meteorDamage)) {
                         explodeRobot(meteorHitPos);
+                        musicSystem.playCrash();
                         vehicle.applyObstacleImpact(meteorHitPos);
                         applyCarDamage(meteorDamage,
                                        "METEOR HIT! -" + to_string(meteorDamage) + " HP", 2.5f);
@@ -968,10 +1327,17 @@ public:
             }
             if (collisionEnabled) {
                 OrientedBox carBounds = vehicle.boundsAt(vehicle.getPosition(), vehicle.getYaw());
+                bool smashedRobot = false;
                 for (auto &f : flocks) {
                     for (const auto &position : f.destroyInContact(carBounds)) {
                         explodeRobot(position);
+                        ++robotsSmashed;
+                        vehicle.addBoost(25.0f);
+                        smashedRobot = true;
                     }
+                }
+                if (smashedRobot) {
+                    musicSystem.playCrash();
                 }
             }
             if (driving) {
@@ -981,6 +1347,7 @@ public:
                     size_t taggedIndex = 0;
                     if (marmotSystem.tagOne(carBounds, hitPos, &taggedIndex)) {
                         explodeRobot(hitPos);
+                        musicSystem.playCollect(1.0f);
                         roofMarmotIndices.push_back(taggedIndex);
                         int roofCount = static_cast<int>(roofMarmotIndices.size());
                         hudBanner = roofCount >= maxRoofMarmots
@@ -996,6 +1363,7 @@ public:
                             collisionEnabled);
                         if (crashCooldown <= 0.0f) {
                             crashCooldown = 0.75f;
+                            musicSystem.playCrash();
                             applyCarDamage(5, "ROOF FULL! -5 HP! GO TO PAD!", 3.0f);
                         }
                     }
@@ -1005,11 +1373,27 @@ public:
                     rescuedMarmots += savedBatch;
                     roofMarmotIndices.clear();
                     explodeRobot(vehicle.getPosition() + vec3(0.0f, 1.8f, 0.0f));
-                    hudBanner = marmotSystem.activeCount() == 0
-                        ? "ALL " + to_string(marmotSystem.totalCount()) + " MARMOTS SAVED! GREAT JOB!"
-                        : (savedBatch == 1 ? "MARMOT SAVED! CHASE THE NEXT ONE!"
-                                           : to_string(savedBatch) + " MARMOTS SAVED! CHASE MORE!");
-                    hudBannerTimer = 3.5f;
+                    musicSystem.playCollect(1.25f);
+                    bool fullStack = (savedBatch >= maxRoofMarmots);
+                    if (fullStack) {
+                        ++fullDeliveries;
+                        health = std::min(100, health + 15);
+                    }
+                    if (marmotSystem.activeCount() == 0) {
+                        runCompleted = true;
+                        recordBestTime(runTimer);
+                        hudBanner = newRecord
+                            ? "ALL " + to_string(marmotSystem.totalCount()) + " MARMOTS SAVED! NEW RECORD!"
+                            : "ALL " + to_string(marmotSystem.totalCount()) + " MARMOTS SAVED! GREAT JOB!";
+                        hudBannerTimer = 4.0f;
+                    } else if (fullStack) {
+                        hudBanner = "3/3 STACK BONUS! +15 HP! CHASE MORE!";
+                        hudBannerTimer = 3.5f;
+                    } else {
+                        hudBanner = savedBatch == 1 ? "MARMOT SAVED! CHASE THE NEXT ONE!"
+                                                   : to_string(savedBatch) + " MARMOTS SAVED! CHASE MORE!";
+                        hudBannerTimer = 3.5f;
+                    }
                 }
             }
             remaining -= h;
@@ -1018,6 +1402,7 @@ public:
         if (crashCooldown > 0.0f) crashCooldown = std::max(0.0f, crashCooldown - deltaTime);
         if (driving && collisionEnabled && vehicle.consumeImpact() && crashCooldown <= 0.0f) {
             crashCooldown = 0.75f;
+            musicSystem.playCrash();
             applyCarDamage(5, "HIT OBSTACLE! -5 HP", 2.0f);
         }
         if (outOfBoundsCooldown > 0.0f) {
@@ -1029,29 +1414,45 @@ public:
         if (driving && boostPadCooldown <= 0.0f && level.isOnBoostPad(vehicle.getPosition())) {
             boostPadCooldown = 0.85f;
             vehicle.applyBoostPad();
+            wasBoosting = true;
+            musicSystem.playBoost();
             if (hudBannerTimer <= 0.0f) {
                 hudBanner = "BOOST PAD! +SPEED +FUEL!";
                 hudBannerTimer = 1.2f;
             }
         }
         vec3 boundCheck = vehicle.getPosition();
-        if (driving && std::max(std::abs(boundCheck.x), std::abs(boundCheck.z)) > 315.0f) {
-            if (outOfBoundsCooldown <= 0.0f) {
-                outOfBoundsCooldown = 0.45f;
-                applyCarDamage(15, "OUT OF BOUNDS! -15 HP! METEOR STRIKE INCOMING!", 1.2f);
+        if (!cameraLabMode && driving &&
+            std::max(std::abs(boundCheck.x), std::abs(boundCheck.z)) > 315.0f) {
+            if (difficulty == GameDifficulty::NORMAL) {
+                if (outOfBoundsCooldown <= 0.0f) {
+                    outOfBoundsCooldown = 0.45f;
+                    applyCarDamage(15, "OUT OF BOUNDS! -15 HP! METEOR STRIKE INCOMING!", 1.2f);
+                } else if (hudBanner.empty()) {
+                    hudBanner = "OUT OF BOUNDS! TURN BACK!";
+                    hudBannerTimer = 0.3f;
+                }
             } else if (hudBanner.empty()) {
-                hudBanner = "OUT OF BOUNDS! TURN BACK!";
-                hudBannerTimer = 0.3f;
+                hudBanner = "OUT OF BOUNDS! METEOR STRIKE INCOMING!";
+                hudBannerTimer = 0.4f;
             }
         }
         if (hudBannerTimer > 0.0f) {
             hudBannerTimer = std::max(0.0f, hudBannerTimer - deltaTime);
             if (hudBannerTimer <= 0.0f) hudBanner.clear();
         }
+        if (damageFlashTimer > 0.0f) {
+            damageFlashTimer = std::max(0.0f, damageFlashTimer - deltaTime);
+        }
+        if (runStarted && !runCompleted) runTimer += deltaTime;
+        bool musicFinalTen = runCompleted || isFinalTenActive();
+        musicSystem.update(deltaTime, musicFinalTen);
         if (!boidsPaused) robotAnimationTime += deltaTime;
 
-        if (keys[GLFW_KEY_Q]) lightPosition.x -= 10.0f * deltaTime;
-        if (keys[GLFW_KEY_E]) lightPosition.x += 10.0f * deltaTime;
+        if (devMode) {
+            if (keys[GLFW_KEY_Q]) lightPosition.x -= 10.0f * deltaTime;
+            if (keys[GLFW_KEY_E]) lightPosition.x += 10.0f * deltaTime;
+        }
     }
 
     mat4 computeCameraView(float deltaTime)
@@ -1072,11 +1473,13 @@ public:
             return lookAt(cameraPosition, tourLookAt, worldUp);
         }
         if (drivingMode) {
-            vec3 forward = carForward();
-            cameraPosition = vehicle.getPosition() - forward * 10.0f + vec3(0, 5, 0);
-            float minCamY = terrain.heightAt(cameraPosition.x, cameraPosition.z) + 2.0f;
-            if (cameraPosition.y < minCamY) cameraPosition.y = minCamY;
-            return lookAt(cameraPosition, vehicle.getPosition() + forward * 3.0f + vec3(0, 1, 0), worldUp);
+            ChaseCameraOutput cam = chaseCamera.update(
+                deltaTime, vehicle.getPosition(), vehicle.getYaw(), vehicle.getSpeed(),
+                difficulty == GameDifficulty::VERY_HARD,
+                [this](float x, float z) { return terrain.heightAt(x, z); },
+                collision.staticColliders);
+            cameraPosition = cam.eye;
+            return cam.view;
         }
 
         vec3 cameraDirection(cos(theta) * cos(phi), sin(phi), sin(theta) * cos(phi));
@@ -1108,6 +1511,20 @@ public:
                               + vec3(0, 0.4f, 0));
         boostSparks.setCamera(view);
         boostSparks.update(deltaTime, vehicle.isBoosting());
+
+        if (vehicle.isDrifting()) {
+            if (int emit = takeCarrySparks(driftSparkCarry, deltaTime, 70.0f, 5)) {
+                vec3 fwd = carForward();
+                vec3 side = normalize(cross(fwd, worldUp));
+                vec3 rearCenter = vehicle.getPosition() - fwd * (carLocalBounds.max.z * 0.78f) + vec3(0, 0.18f, 0);
+                float halfAxle = carLocalBounds.max.x * 0.78f;
+                for (float s : {-1.0f, 1.0f}) {
+                    burstPool.emitBurstAt(rearCenter + side * (s * halfAxle), emit, ParticleStyle::DRIFT_SMOKE);
+                }
+            }
+        } else {
+            driftSparkCarry = 0.0f;
+        }
 
         if (jumpJetTimer > 0.0f) {
             jumpJetTimer = std::max(0.0f, jumpJetTimer - deltaTime);
@@ -1207,6 +1624,8 @@ public:
             float hBack = level.surfaceHeightAt(carPos - forward * 1.4f, terrain);
             float hRight = level.surfaceHeightAt(carPos + right * 0.75f, terrain);
             float hLeft = level.surfaceHeightAt(carPos - right * 0.75f, terrain);
+            // Build a basis aligned to the ground normal using finite height samples around the car,
+            // then smooth carVisualUp with an exponential lerp so slope transitions look smooth.
             vec3 tFwd = normalize(forward * 2.8f + vec3(0.0f, hFront - hBack, 0.0f));
             vec3 tRight = normalize(right * 1.5f + vec3(0.0f, hRight - hLeft, 0.0f));
             targetUp = normalize(mix(worldUp, normalize(cross(tRight, tFwd)), 0.75f));
@@ -1316,35 +1735,181 @@ public:
         string scoreLine = "LEFT: " + to_string(roamingRemaining) +
                            " | SAVED: " + to_string(rescuedMarmots) + "/" + to_string(totalMarmots) +
                            " | ROOF: " + to_string(roofCount) + "/" + to_string(maxRoofMarmots) +
-                           " | HEALTH: " + to_string(health) +
+                           " | HP: " + to_string(health) +
                            " | BOOST: " + to_string(boostNumber);
+        string timerLine = "MODE: " + string(difficultyLabel(difficulty)) +
+                           " | TIME: " + formatTime(runTimer) +
+                           " | BEST: " + (currentHasBest() ? formatTime(currentBestTime()) : "--") +
+                           " | SEED: " + to_string(worldSeed) +
+                           (devMode ? " | DEV: ON" : "");
+        if (cameraLabMode) {
+            scoreLine = "CAM LAB  |  N: CLIMBS  W: CRATER  E: MOGULS/ALLEY  S: VALLEY";
+            char camStats[128];
+            std::snprintf(camStats, sizeof(camStats),
+                          "LIVE FOV: %.1f  |  AHEAD SLOPE: %.1f DEG  |  SPEED: %.1f",
+                          chaseCamera.getFovDegrees(), chaseCamera.getLastSlopeDeg(), vehicle.getSpeed());
+            timerLine = string(camStats);
+        }
         string promptLine = hudBanner;
-        vec4 promptColor = roofCount > 0
-            ? vec4(1.0f, 0.55f, 0.85f, 1.0f)
-            : vec4(1.0f, 0.88f, 0.35f, 1.0f);
-        bool finalTenTracker = roamingRemaining > 0 && roamingRemaining <= 10;
+        vec4 promptColor = cameraLabMode
+            ? vec4(0.45f, 1.0f, 0.75f, 1.0f)
+            : (roofCount > 0 ? vec4(1.0f, 0.55f, 0.85f, 1.0f) : vec4(1.0f, 0.88f, 0.35f, 1.0f));
+        bool finalTenTracker = !cameraLabMode && roamingRemaining > 0 &&
+                               static_cast<size_t>(roamingRemaining) <= finalTenThreshold();
         if (promptLine.empty()) {
-            if (roamingRemaining == 0 && roofCount == 0) {
-                promptLine = "ALL " + to_string(totalMarmots) + " MARMOTS SAVED! PRESS R TO PLAY AGAIN!";
+            if (cameraLabMode) {
+                promptLine = "9: EXIT LAB  |  BRK/TAB: SELECT  |  -/+: TUNE  |  BKSP: RESET";
+            } else if (roamingRemaining == 0 && roofCount == 0) {
+                promptLine = newRecord
+                    ? "ALL " + to_string(totalMarmots) + " SAVED! NEW RECORD: " + formatTime(runTimer) + "!"
+                    : "ALL " + to_string(totalMarmots) + " SAVED IN " + formatTime(runTimer) + "!";
                 promptColor = vec4(0.45f, 1.0f, 0.55f, 1.0f);
             } else if (roofCount >= maxRoofMarmots) {
-                promptLine = "ROOF FULL (3/3)! RETURN TO THE ORANGE PAD!";
+                promptLine = "ROOF FULL (3/3)! RETURN TO THE ORANGE PAD (+15 HP)!";
             } else if (roofCount > 0) {
                 promptLine = "ROOF: " + to_string(roofCount) + "/3! FIND MORE (" +
                              to_string(roamingRemaining) + " LEFT) OR GO TO PAD!";
             } else {
-                promptLine = "CHASE THE HOVERING MARMOTS! (" + to_string(roamingRemaining) + " LEFT)";
+                promptLine = "CHASE THE FLYING MARMOTS! (" + to_string(roamingRemaining) + " LEFT)";
             }
         }
 
         hud.begin(width, height);
-        draw2dMarmotMarkers(width, height, projection, view, vehicle.getPosition(), finalTenTracker);
-        hud.drawBox(16.0f, 16.0f, 830.0f, 84.0f, vec4(0.03f, 0.04f, 0.08f, 0.72f));
+        if (damageFlashTimer > 0.0f) {
+            float alpha = 0.34f * (damageFlashTimer / damageFlashDuration);
+            hud.drawBox(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height),
+                        vec4(0.95f, 0.08f, 0.05f, alpha));
+        }
+        if (!showStartOverlay && !cameraLabMode) {
+            draw2dMarmotMarkers(width, height, projection, view, vehicle.getPosition(), finalTenTracker);
+        }
+        hud.drawBox(16.0f, 16.0f, 880.0f, 110.0f, vec4(0.03f, 0.04f, 0.08f, 0.72f));
         hud.drawText(28.0f, 26.0f, 2.0f, scoreLine, vec4(0.95f, 0.97f, 1.0f, 1.0f));
-        hud.drawText(28.0f, 48.0f, 2.0f, promptLine, promptColor);
-        hud.drawText(28.0f, 72.0f, 1.5f,
-                     "WASD: DRIVE  SHIFT: BOOST  SPACE: DRIFT  V: JUMP  F: CAM  T: RESET",
-                     vec4(0.70f, 0.76f, 0.85f, 1.0f));
+        hud.drawText(28.0f, 48.0f, 2.0f, timerLine, vec4(0.70f, 0.95f, 1.0f, 1.0f));
+        hud.drawText(28.0f, 70.0f, 2.0f, promptLine, promptColor);
+        string helpLine = devMode
+            ? "DEV ON (F1)  9:CAM LAB  0:FINAL  F/B/G:CAM  C:NOCLIP  P:PAUSE  1-3:BOIDS  Q/E:LIGHT"
+            : "WASD: DRIVE  SHIFT: BOOST  V: JUMP  MOUSE/ARROWS: CAM  R: RETRY  N: SEED  H: HELP";
+        hud.drawText(28.0f, 96.0f, 1.45f, helpLine,
+                     devMode ? vec4(1.0f, 0.78f, 0.35f, 1.0f) : vec4(0.70f, 0.76f, 0.85f, 1.0f));
+
+        if (devMode && !showStartOverlay) {
+            const ChaseCameraParams &cp = chaseCamera.getParams();
+            float tunerW = 360.0f;
+            float tunerH = 248.0f;
+            float tunerX = std::max(906.0f, static_cast<float>(width) - tunerW - 16.0f);
+            float tunerY = 16.0f;
+            hud.drawBox(tunerX, tunerY, tunerW, tunerH, vec4(0.03f, 0.05f, 0.10f, 0.80f));
+            char hdr[64];
+            std::snprintf(hdr, sizeof(hdr), "CAM TUNER   FOV %.1f  SLOPE %.1f",
+                          chaseCamera.getFovDegrees(), chaseCamera.getLastSlopeDeg());
+            hud.drawText(tunerX + 14.0f, tunerY + 12.0f, 1.55f, hdr, vec4(0.45f, 1.0f, 0.75f, 1.0f));
+
+            const char *labels[numCamParams] = {
+                "DISTANCE", "PITCH DEG", "SLOPE FOLLOW", "LOOK AHEAD",
+                "BASE FOV", "CLIMB +FOV", "AUTO CENTER"
+            };
+            const float floatVals[6] = {
+                cp.distance, cp.pitchDeg, cp.slopeFollow,
+                cp.lookAheadGain, cp.baseFovDeg, cp.climbFovBoostDeg
+            };
+            const char *fmts[6] = {"%.1f", "%.1f", "%.2f", "%.2f", "%.0f", "%.0f"};
+            for (int r = 0; r < numCamParams; ++r) {
+                float rowY = tunerY + 42.0f + static_cast<float>(r) * 24.0f;
+                bool active = (r == selectedCamParam);
+                if (active) {
+                    hud.drawBox(tunerX + 10.0f, rowY - 3.0f, tunerW - 20.0f, 20.0f,
+                                vec4(0.22f, 0.32f, 0.55f, 0.75f));
+                }
+                char valBuf[24];
+                if (r < 6) {
+                    std::snprintf(valBuf, sizeof(valBuf), fmts[r], floatVals[r]);
+                } else {
+                    std::snprintf(valBuf, sizeof(valBuf), "%s", cp.autoRecenter ? "ON" : "OFF");
+                }
+                char rowBuf[64];
+                std::snprintf(rowBuf, sizeof(rowBuf), "%s %-13s: %s",
+                              active ? "-" : " ", labels[r], valBuf);
+                hud.drawText(tunerX + 16.0f, rowY, 1.5f, rowBuf,
+                             active ? vec4(1.0f, 0.90f, 0.30f, 1.0f) : vec4(0.82f, 0.88f, 0.96f, 1.0f));
+            }
+            hud.drawText(tunerX + 14.0f, tunerY + 216.0f, 1.3f,
+                         "9:LAB  TAB/BRK:ROW  -/+:TUNE  BKSP:RST",
+                         vec4(0.68f, 0.78f, 0.88f, 1.0f));
+        }
+
+        if (showStartOverlay) {
+            float boxW = 920.0f;
+            float boxH = 442.0f;
+            float boxX = std::max(16.0f, width * 0.5f - boxW * 0.5f);
+            float boxY = std::max(140.0f, height * 0.5f - boxH * 0.5f + 24.0f);
+            hud.drawBox(0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height),
+                        vec4(0.01f, 0.02f, 0.05f, 0.52f));
+            hud.drawBox(boxX, boxY, boxW, boxH, vec4(0.03f, 0.05f, 0.11f, 0.92f));
+
+            hud.drawText(boxX + 26.0f, boxY + 20.0f, 2.5f, "SAVE THE MARMOTS",
+                         vec4(0.45f, 1.0f, 0.55f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 56.0f, 1.7f,
+                         "SAVE FLYING MARMOTS (MAX 3 ON ROOF) AND DELIVER THEM TO THE ORANGE PAD",
+                         vec4(0.95f, 0.97f, 1.0f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 84.0f, 1.7f,
+                         "3/3 STACK: +15 HP  |  SMASH ROBOTS: +BOOST  |  DEATH: +1:00 PENALTY",
+                         vec4(1.0f, 0.88f, 0.35f, 1.0f));
+
+            bool isNormal = (difficulty == GameDifficulty::NORMAL);
+            bool isHard = (difficulty == GameDifficulty::HARD);
+            bool isVeryHard = (difficulty == GameDifficulty::VERY_HARD);
+            hud.drawText(boxX + 26.0f, boxY + 128.0f, 1.9f,
+                         string(isNormal ? "-> " : "   ") +
+                         "1: NORMAL - 12 MARMOTS, FASTER METEOR RAMP + FINAL TRACK AT 9 LEFT",
+                         isNormal ? vec4(0.45f, 1.0f, 0.55f, 1.0f) : vec4(0.68f, 0.74f, 0.82f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 162.0f, 1.9f,
+                         string(isHard ? "-> " : "   ") +
+                         "2: HARD   - 19 MARMOTS, STEEPER HILLS, MORE ROCKS + MORE BOTS",
+                         isHard ? vec4(1.0f, 0.58f, 0.25f, 1.0f) : vec4(0.68f, 0.74f, 0.82f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 196.0f, 1.9f,
+                         string(isVeryHard ? "-> " : "   ") +
+                         "3: VERY HARD - 20 MARMOTS, GIANT HILLS + CRATERS, EXTRA LEADERS",
+                         isVeryHard ? vec4(1.0f, 0.28f, 0.28f, 1.0f) : vec4(0.68f, 0.74f, 0.82f, 1.0f));
+
+            hud.drawText(boxX + 26.0f, boxY + 248.0f, 1.6f,
+                         "WASD: DRIVE   SHIFT: BOOST   SPACE: DRIFT   V: JUMP   T: CAR RESET",
+                         vec4(0.78f, 0.90f, 1.0f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 276.0f, 1.6f,
+                         "MOUSE/ARROWS: MOVE CAMERA   RIGHT-CLICK: RESET CAMERA",
+                         vec4(0.78f, 0.90f, 1.0f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 304.0f, 1.6f,
+                         "R: RETRY SEED   N: NEW SEED   U: MUTE MUSIC   H: CLOSE/OPEN HELP",
+                         vec4(0.78f, 0.90f, 1.0f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 338.0f, 1.5f,
+                         devMode ? "F1: DEV ON (9:CAM LAB  0:FINAL  TAB/BRK:PARAM  -/+:TUNE  BKSP:RESET  F/B/G:CAM)"
+                                 : "F1: DEV TOOLS TOGGLE (OFF FOR NORMAL PLAY)",
+                         devMode ? vec4(1.0f, 0.75f, 0.35f, 1.0f) : vec4(0.60f, 0.66f, 0.75f, 1.0f));
+            hud.drawText(boxX + 26.0f, boxY + 386.0f, 2.1f,
+                         "PRESS ENTER OR SPACE TO PLAY   (1 / 2 / 3 SELECTS MODE)",
+                         vec4(0.45f, 1.0f, 0.55f, 1.0f));
+        } else if (runCompleted) {
+            float boxW = 680.0f;
+            float boxH = 138.0f;
+            float boxX = std::max(16.0f, width * 0.5f - boxW * 0.5f);
+            float boxY = std::max(140.0f, height * 0.34f);
+            string modeTag = string(" (") + difficultyLabel(difficulty) + ")";
+            string summaryTitle = newRecord
+                ? "ALL " + to_string(totalMarmots) + " SAVED" + modeTag + "! NEW RECORD!"
+                : "ALL " + to_string(totalMarmots) + " SAVED" + modeTag + "!";
+            string summaryTime = "TIME: " + formatTime(runTimer) +
+                                 "  |  BEST: " + formatTime(currentBestTime());
+            string summaryStats = "ROBOTS SMASHED: " + to_string(robotsSmashed) +
+                                  "  |  3/3 STACKS: " + to_string(fullDeliveries) +
+                                  "  |  HITS: " + to_string(hitsTaken);
+            string summaryHint = "SEED: " + to_string(worldSeed) +
+                                 "  |  R: RETRY SEED  |  N: NEW SEED";
+            hud.drawBox(boxX, boxY, boxW, boxH, vec4(0.03f, 0.05f, 0.10f, 0.86f));
+            hud.drawText(boxX + 24.0f, boxY + 18.0f, 2.2f, summaryTitle, vec4(0.45f, 1.0f, 0.55f, 1.0f));
+            hud.drawText(boxX + 24.0f, boxY + 48.0f, 2.0f, summaryTime, vec4(0.95f, 0.97f, 1.0f, 1.0f));
+            hud.drawText(boxX + 24.0f, boxY + 74.0f, 2.0f, summaryStats, vec4(1.0f, 0.88f, 0.35f, 1.0f));
+            hud.drawText(boxX + 24.0f, boxY + 104.0f, 1.8f, summaryHint, vec4(0.70f, 0.92f, 1.0f, 1.0f));
+        }
         hud.end();
     }
 
@@ -1361,14 +1926,23 @@ public:
         if (deltaTime > 0.1f) deltaTime = 0.1f;
         lastFrameTime = currentFrameTime;
 
-        bool driving = drivingMode && !boidOverview && !inTour;
+        bool pausedInMenu = showStartOverlay;
+        bool driving = !pausedInMenu && drivingMode && !boidOverview && !inTour;
         if (!driving) vehicle.stop();
 
-        stepSimulation(deltaTime, driving);
-        mat4 projection = perspective(radians(45.0f), width / float(height), 0.1f, 1500.0f);
+        if (!pausedInMenu) {
+            stepSimulation(deltaTime, driving);
+        } else {
+            musicSystem.update(deltaTime, runCompleted || isFinalTenActive());
+        }
+        bool throttleHeld = driving && (keys[GLFW_KEY_W] || keys[GLFW_KEY_S]);
+        musicSystem.updateEngineSfx(deltaTime, vehicle.getSpeed(), throttleHeld,
+                                    vehicle.isBoosting(), driving, vehicle.isDrifting());
         mat4 view = computeCameraView(deltaTime);
-        updateParticles(deltaTime, view);
-        drawWorld(width, height, projection, view, deltaTime);
+        float fovDeg = (drivingMode && !boidOverview && !inTour) ? chaseCamera.getFovDegrees() : 45.0f;
+        mat4 projection = perspective(radians(fovDeg), width / float(height), 0.1f, 1500.0f);
+        updateParticles(pausedInMenu ? 0.0f : deltaTime, view);
+        drawWorld(width, height, projection, view, pausedInMenu ? 0.0f : deltaTime);
         drawHudOverlay(width, height, projection, view);
     }
 };

@@ -46,6 +46,14 @@ void Particle::rebirth(float t, glm::vec3 start, ParticleStyle style)
         } else {
             color = glm::vec4(1.0f, randFloat(0.40f, 0.85f), randFloat(0.04f, 0.22f), 1.0f);
         }
+    } else if (style == ParticleStyle::DRIFT_SMOKE) {
+        x = start + glm::vec3(randFloat(-0.22f, 0.22f), randFloat(0.0f, 0.14f), randFloat(-0.22f, 0.22f));
+        v.x = randFloat(-2.6f, 2.6f);
+        v.y = randFloat(1.5f, 3.8f);
+        v.z = randFloat(-2.6f, 2.6f);
+        lifespan = randFloat(0.28f, 0.55f);
+        float shade = randFloat(0.68f, 0.96f);
+        color = glm::vec4(shade, shade, shade, 1.0f);
     } else {
         // Start at the emitter, then let the spark move on its own.
         x = start;

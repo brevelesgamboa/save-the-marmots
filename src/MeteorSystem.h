@@ -33,7 +33,8 @@ public:
                 const glm::vec3 &carVel = glm::vec3(0.0f),
                 bool carOutOfBounds = false,
                 bool finalTen = false,
-                const CollisionSystem *collision = nullptr);
+                const CollisionSystem *collision = nullptr,
+                bool fastEscalation = false);
     bool consumeCarHit(const OrientedBox &carBounds, glm::vec3 &outHitPos, int &outDamage);
 
     const std::vector<Meteor> &getMeteors() const { return meteors; }
@@ -45,9 +46,12 @@ private:
     float elapsedTime = 0.0f;
     float spawnTimer = 0.7f;
     float oobTimer = 0.0f;
+    float finalTenStrikeTimer = 0.0f;
 
     float randRange(float lo, float hi);
     void spawnMapMeteor(bool finalTen);
     void spawnTargetedMeteor(const glm::vec3 &carPos, const glm::vec3 &carVel,
-                             const SurfaceHeight &surfaceHeight);
+                             const SurfaceHeight &surfaceHeight,
+                             bool isOobStrike, float leadTime,
+                             float flightTime, float startSpread, float aimJitter);
 };

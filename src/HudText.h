@@ -7,7 +7,7 @@
 
 class Program;
 
-// Simple bitmap-font 2D overlay for placeholder HUD text.
+// Simple bitmap-font 2D overlay for HUD text.
 class HudText
 {
 public:

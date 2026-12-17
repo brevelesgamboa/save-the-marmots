@@ -20,6 +20,8 @@ struct MarmotAgent
     float hoverHeight = 1.6f;
     float phase = 0.0f;
     float speed = 8.0f;
+    float pickupRadius = 3.2f;
+    float pickupHeightAbove = 2.8f;
 
     bool active = true;
 };
@@ -33,6 +35,7 @@ public:
     void update(float deltaTime, const SurfaceHeight &surfaceHeight);
     bool tagOne(const OrientedBox &carBounds, glm::vec3 &hitPos, std::size_t *outIndex = nullptr);
     void restore(std::size_t index);
+    std::size_t deactivateExcess(std::size_t keepActiveCount);
     std::vector<glm::vec3> findContacts(const OrientedBox &carBounds) const;
     bool findNearestActive(const glm::vec3 &fromPos, glm::vec3 &outPos, float &outDistXZ) const;
 

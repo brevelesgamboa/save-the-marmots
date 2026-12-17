@@ -47,8 +47,8 @@ if(NOT WIN32)
     # Add required frameworks for GLFW.
     target_link_libraries(${CMAKE_PROJECT_NAME} "-framework OpenGL -framework Cocoa -framework IOKit -framework CoreVideo")
   else()
-    #Link the Linux OpenGL library
-    target_link_libraries(${CMAKE_PROJECT_NAME} "GL" "dl")
+    #Link the Linux OpenGL library and audio dependencies
+    target_link_libraries(${CMAKE_PROJECT_NAME} "GL" "dl" "pthread" "m")
   endif()
 
 else()

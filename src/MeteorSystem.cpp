@@ -8,6 +8,9 @@ namespace
 constexpr float maxMeteorBound = 495.0f;
 constexpr float maxMeteorAge = 7.0f;
 constexpr float oobStrikeInterval = 0.45f;
+constexpr float slowCarSpeedThreshold = 12.0f;
+constexpr float slowCarStrikeInterval = 0.85f;
+constexpr float fastCarStrikeInterval = 2.60f;
 }
 
 float MeteorSystem::randRange(float lo, float hi)
@@ -23,6 +26,7 @@ void MeteorSystem::reset(std::uint32_t seed)
     elapsedTime = 0.0f;
     spawnTimer = 0.35f;
     oobTimer = 0.0f;
+    finalTenStrikeTimer = 0.75f;
 
     // Seed initial meteors well above hills and outer areas so they are visible right away.
     for (int i = 0; i < 6; ++i) {
@@ -80,14 +84,17 @@ void MeteorSystem::spawnMapMeteor(bool finalTen)
 }
 
 void MeteorSystem::spawnTargetedMeteor(const glm::vec3 &carPos, const glm::vec3 &carVel,
-                                         const SurfaceHeight &surfaceHeight)
+                                         const SurfaceHeight &surfaceHeight,
+                                         bool isOobStrike, float leadTime,
+                                         float flightTime, float startSpread, float aimJitter)
 {
-    // Aim directly at the player's predicted spot ~1.0s ahead when outside the safe zone.
-    constexpr float flightTime = 1.05f;
-    glm::vec2 targetXZ(carPos.x + carVel.x * flightTime, carPos.z + carVel.z * flightTime);
+    glm::vec2 jitter(aimJitter > 0.0f ? randRange(-aimJitter, aimJitter) : 0.0f,
+                     aimJitter > 0.0f ? randRange(-aimJitter, aimJitter) : 0.0f);
+    glm::vec2 targetXZ(carPos.x + carVel.x * leadTime + jitter.x,
+                       carPos.z + carVel.z * leadTime + jitter.y);
     float groundY = surfaceHeight ? surfaceHeight(targetXZ.x, targetXZ.y) : 0.0f;
 
-    glm::vec2 startOffset(randRange(-18.0f, 18.0f), randRange(-18.0f, 18.0f));
+    glm::vec2 startOffset(randRange(-startSpread, startSpread), randRange(-startSpread, startSpread));
     glm::vec3 startPos(targetXZ.x + startOffset.x, groundY + 40.0f, targetXZ.y + startOffset.y);
     glm::vec3 targetPos(targetXZ.x, groundY + 0.7f, targetXZ.y);
 
@@ -95,8 +102,8 @@ void MeteorSystem::spawnTargetedMeteor(const glm::vec3 &carPos, const glm::vec3 
     m.id = nextId++;
     m.position = startPos;
     m.velocity = (targetPos - startPos) / flightTime;
-    m.radius = 2.8f;
-    m.outOfBoundsStrike = true;
+    m.radius = isOobStrike ? 2.8f : 3.0f;
+    m.outOfBoundsStrike = isOobStrike;
     meteors.push_back(m);
 }
 
@@ -108,7 +115,8 @@ void MeteorSystem::update(float deltaTime,
                           const glm::vec3 &carVel,
                           bool carOutOfBounds,
                           bool finalTen,
-                          const CollisionSystem *collision)
+                          const CollisionSystem *collision,
+                          bool fastEscalation)
 {
     if (!std::isfinite(deltaTime) || deltaTime <= 0.0f) return;
     float dt = std::min(deltaTime, 0.1f);
@@ -116,7 +124,9 @@ void MeteorSystem::update(float deltaTime,
 
     // Gradually escalate meteor frequency across empty areas over time and saved marmots.
     float progress = glm::clamp(savedProgress, 0.0f, 1.0f);
-    float intensity = glm::clamp(0.55f * (elapsedTime / 120.0f) + 0.55f * progress, 0.0f, 1.0f);
+    float intensity = fastEscalation
+        ? glm::clamp(0.35f + 0.65f * (elapsedTime / 45.0f) + 0.65f * progress, 0.0f, 1.0f)
+        : glm::clamp(0.55f * (elapsedTime / 120.0f) + 0.55f * progress, 0.0f, 1.0f);
     float currentInterval = glm::mix(0.65f, 0.28f, intensity);
     std::size_t currentMax = static_cast<std::size_t>(std::round(glm::mix(10.0f, 18.0f, intensity)));
     if (finalTen) {
@@ -135,11 +145,29 @@ void MeteorSystem::update(float deltaTime,
     if (carOutOfBounds) {
         oobTimer -= dt;
         if (oobTimer <= 0.0f) {
-            spawnTargetedMeteor(carPos, carVel, surfaceHeight);
+            spawnTargetedMeteor(carPos, carVel, surfaceHeight, true, 1.05f, 1.05f, 18.0f, 0.0f);
             oobTimer = oobStrikeInterval;
         }
+        finalTenStrikeTimer = 0.75f;
     } else {
         oobTimer = 0.0f;
+        if (finalTen) {
+            // In the Final 10, slowing down or stopping quickly draws steep meteors onto the car;
+            // keeping speed up drives safely past before the strike lands.
+            float horizSpeed = glm::length(glm::vec2(carVel.x, carVel.z));
+            float interval = horizSpeed < slowCarSpeedThreshold
+                ? slowCarStrikeInterval : fastCarStrikeInterval;
+            finalTenStrikeTimer = std::min(finalTenStrikeTimer, interval);
+            finalTenStrikeTimer -= dt;
+            if (finalTenStrikeTimer <= 0.0f) {
+                if (meteors.size() < currentMax) {
+                    spawnTargetedMeteor(carPos, carVel, surfaceHeight, false, 0.25f, 1.05f, 3.5f, 1.0f);
+                }
+                finalTenStrikeTimer = interval;
+            }
+        } else {
+            finalTenStrikeTimer = 0.75f;
+        }
     }
 
     for (auto &m : meteors) {

@@ -26,9 +26,11 @@ bool triangleIntersectsBox(const glm::vec3 &a, const glm::vec3 &b, const glm::ve
         return std::min(p0, std::min(p1, p2)) > radius ||
                std::max(p0, std::max(p1, p2)) < -radius;
     };
-    // Triangle/box SAT: box faces, triangle face, and edge cross products.
+    // Check Y overlap first, then run 2D SAT on the 4 XZ side/forward axes (since triangles
+    // vs box uses the full 13 axes below, whereas upright car/building boxes only rotate around Y).
     for (const auto &axis : axes) if (separated(axis)) return false;
     if (separated(glm::cross(edges[0], edges[1]))) return false;
+    // Test triangle edges crossed with box axes so diagonal edges don't give false overlaps.
     for (const auto &edge : edges) {
         for (const auto &axis : axes) if (separated(glm::cross(edge, axis))) return false;
     }
@@ -79,11 +81,12 @@ MeshCollider::MeshCollider(const std::vector<glm::vec3> &localTriangles, const g
 bool MeshCollider::containsPoint(const glm::vec3 &point) const
 {
     if (!bounds.containsPoint(point)) return false;
-    // Odd/even ray crossings detect a car/camera entirely inside a closed rock.
-    // Use an oblique ray, merging shared-edge hits so an edge counts once.
+    // Odd/even ray crossings detect a car or camera stuck inside a closed rock mesh.
+    // Shoot an oblique ray so it avoids vertices, and merge nearly identical distances so shared triangle edges count once.
     const glm::vec3 direction = glm::normalize(glm::vec3(1.0f, 0.371f, 0.217f));
     std::vector<float> crossings;
     for (std::size_t i = 0; i < triangles.size(); i += 3) {
+        // Moller-Trumbore ray vs triangle test.
         glm::vec3 edge1 = triangles[i + 1] - triangles[i];
         glm::vec3 edge2 = triangles[i + 2] - triangles[i];
         glm::vec3 p = glm::cross(direction, edge2);

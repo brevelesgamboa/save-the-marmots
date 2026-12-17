@@ -29,6 +29,7 @@ public:
                           const SurfaceHeight &surfaceHeight,
                           bool collisionEnabled = true);
     void applyBoostPad();
+    void addBoost(float amount);
     void update(float deltaTime, const CarInput &input, const CollisionSystem &collision,
                 const SurfaceHeight &surfaceHeight, bool collisionEnabled = true);
 

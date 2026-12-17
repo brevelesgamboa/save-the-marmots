@@ -99,7 +99,8 @@ float Terrain::sampleVertexHeight(int col, int row) const
 }
 
 void Terrain::generate(std::uint32_t seed, const std::vector<FlatZone> &flatZones,
-                       float extent, int resolution)
+                       float extent, int resolution, float hillScale,
+                       const std::vector<TerrainCrater> &craters)
 {
     halfExtent = extent;
     gridResolution = std::max(resolution, 4);
@@ -122,12 +123,30 @@ void Terrain::generate(std::uint32_t seed, const std::vector<FlatZone> &flatZone
         for (int col = 0; col < stride; ++col) {
             float x = -halfExtent + static_cast<float>(col) * cellSize;
 
-            // Gentle rolling lunar hills plus taller hills in the outer hazardous ring.
-            float rawHeight = noise.fbm(x, z) * 9.0f + 3.5f;
+            // Scale hill relief (gentle in Normal, steeper in Hard, comically big in Very Hard).
+            float rawHeight = noise.fbm(x, z) * (9.0f * hillScale) + 3.5f * hillScale;
+            if (hillScale > 1.05f) {
+                rawHeight += noise.sample(x * 0.032f + 11.4f, z * 0.032f - 6.8f) * 3.5f * (hillScale - 1.0f);
+            }
             float edgeDist = std::max(std::abs(x), std::abs(z));
-            rawHeight += 12.0f * smoothstep(320.0f, halfExtent, edgeDist);
+            rawHeight += (12.0f * std::min(hillScale, 2.4f)) * smoothstep(320.0f, halfExtent, edgeDist);
+
+            // Carve large terrain crater divots with raised Gaussian rims across open hills.
+            // Smoothstep dips the center bowl down while exp(-d^2) pushes a ring rim up around radius.
+            for (const auto &c : craters) {
+                float dx = x - c.center.x;
+                float dz = z - c.center.y;
+                float dist = std::sqrt(dx * dx + dz * dz);
+                if (dist < c.radius * 1.6f) {
+                    float bowl = 1.0f - smoothstep(0.0f, c.radius, dist);
+                    rawHeight -= c.depth * bowl;
+                    float rimDelta = (dist - c.radius) / std::max(c.radius * 0.24f, 1.0f);
+                    rawHeight += c.rimHeight * std::exp(-rimDelta * rimDelta);
+                }
+            }
 
             // Smoothly blend down to flat zones (spawn, factory, streets, building pads).
+            // Take the smallest blendWeight across all zones so overlapping zones stay completely level.
             float blendWeight = 1.0f;
             float flatHeight = 0.0f;
             for (const auto &zone : flatZones) {
@@ -142,12 +161,95 @@ void Terrain::generate(std::uint32_t seed, const std::vector<FlatZone> &flatZone
             }
 
             float y = glm::mix(flatHeight, rawHeight, blendWeight);
+            heights[static_cast<std::size_t>(row) * stride + col] = y;
+        }
+    }
+    buildMeshFromHeights();
+}
+
+void Terrain::generateCameraLab(float extent, int resolution)
+{
+    halfExtent = extent;
+    gridResolution = std::max(resolution, 4);
+    cellSize = (2.0f * halfExtent) / static_cast<float>(gridResolution);
+
+    auto smoothRamp = [](float from, float to, float v) {
+        if (std::abs(to - from) < 0.0001f) return 0.0f;
+        float t = glm::clamp((v - from) / (to - from), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+
+    const int stride = gridResolution + 1;
+    heights.assign(static_cast<std::size_t>(stride) * stride, 0.0f);
+
+    for (int row = 0; row < stride; ++row) {
+        float z = -halfExtent + static_cast<float>(row) * cellSize;
+        for (int col = 0; col < stride; ++col) {
+            float x = -halfExtent + static_cast<float>(col) * cellSize;
+            float y = 0.0f;
+
+            // North lane (-Z): moderate 17 deg climb -> plateau -> steep 31 deg Very Hard mountain.
+            float northMask = smoothRamp(46.0f, 20.0f, std::abs(x));
+            if (z < -20.0f && northMask > 0.0f) {
+                float ramp1 = 14.0f * smoothRamp(-20.0f, -68.0f, z);
+                float ramp2 = 40.0f * smoothRamp(-96.0f, -172.0f, z);
+                float backSlope = 22.0f * smoothRamp(-206.0f, -245.0f, z);
+                y += northMask * (ramp1 + ramp2 - backSlope);
+            }
+
+            // South lane (+Z): deep valley drop and steep climb back out.
+            if (z > 22.0f && northMask > 0.0f) {
+                float drop = 20.0f * smoothRamp(22.0f, 102.0f, z);
+                float exitClimb = 20.0f * smoothRamp(134.0f, 204.0f, z);
+                y += northMask * (-drop + exitClimb);
+            }
+
+            // West lane (-X): smooth deep bowl crater (-16 depth, +4.5 rim) centered at (-95, 0).
+            float dxC = x - (-95.0f);
+            float dzC = z;
+            float distC = std::sqrt(dxC * dxC + dzC * dzC);
+            if (distC < 54.4f) {
+                float bowl = 1.0f - smoothRamp(0.0f, 34.0f, distC);
+                float rimDelta = (distC - 34.0f) / 8.2f;
+                float rim = 4.5f * std::exp(-rimDelta * rimDelta);
+                y += smoothRamp(-26.0f, -44.0f, x) * (-16.0f * bowl + rim);
+            }
+
+            // East lane (+X): rolling hills/moguls across Very Hard crest-to-valley amplitudes.
+            float eastMask = smoothRamp(52.0f, 24.0f, std::abs(z)) * smoothRamp(24.0f, 52.0f, x);
+            if (eastMask > 0.0f) {
+                y += eastMask * (8.5f + 8.5f * std::sin((x - 52.0f) * 0.09f));
+            }
+
+            // Outer boundary lip past +-220 so edges read cleanly.
+            float edgeDist = std::max(std::abs(x), std::abs(z));
+            y += 10.0f * smoothRamp(220.0f, halfExtent, edgeDist);
+
+            heights[static_cast<std::size_t>(row) * stride + col] = y;
+        }
+    }
+    buildMeshFromHeights();
+}
+
+void Terrain::buildMeshFromHeights()
+{
+    const int stride = gridResolution + 1;
+    const std::size_t vertexCount = static_cast<std::size_t>(stride) * stride;
+    positions.assign(vertexCount * 3, 0.0f);
+    normals.assign(vertexCount * 3, 0.0f);
+    texcoords.assign(vertexCount * 2, 0.0f);
+    indices.clear();
+    indices.reserve(static_cast<std::size_t>(gridResolution) * gridResolution * 6);
+
+    for (int row = 0; row < stride; ++row) {
+        float z = -halfExtent + static_cast<float>(row) * cellSize;
+        for (int col = 0; col < stride; ++col) {
+            float x = -halfExtent + static_cast<float>(col) * cellSize;
             std::size_t idx = static_cast<std::size_t>(row) * stride + col;
-            heights[idx] = y;
             positions[idx * 3 + 0] = x;
-            positions[idx * 3 + 1] = y;
+            positions[idx * 3 + 1] = heights[idx];
             positions[idx * 3 + 2] = z;
-            // Match the original 4-unit moon dust tile scale across the 400x400 map.
+            // Match the original 4-unit moon dust tile scale across the map.
             texcoords[idx * 2 + 0] = (x + halfExtent) * 0.25f;
             texcoords[idx * 2 + 1] = (z + halfExtent) * 0.25f;
         }
@@ -262,7 +364,8 @@ float Terrain::heightAt(float x, float z) const
     float u, v, h00, h01, h10, h11;
     sampleCell(x, z, u, v, h00, h01, h10, h11);
 
-    // Match the exact diagonal split used when generating the mesh triangles.
+    // Each grid quad splits along the u == v diagonal when building triangles in buildMeshFromHeights().
+    // Use the exact same triangle split with barycentric weights so physics height matches the rendered mesh.
     if (u >= v) {
         return (1.0f - u) * h00 + v * h11 + (u - v) * h10;
     }

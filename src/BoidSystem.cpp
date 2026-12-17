@@ -191,6 +191,7 @@ void BoidSystem::reset(std::size_t count, std::uint32_t seed)
     float heading = randomFloat(-pi, pi);
     for (std::size_t i = 0; i < count; ++i) {
         Boid boid;
+        boid.contactRadius = (i == 0) ? 1.15f : 1.05f;
         bool placed = false;
         for (int attempt = 0; attempt < 2000 && !placed; ++attempt) {
             bool useSpawnBox = hasCustomSpawnBounds && attempt < 300;

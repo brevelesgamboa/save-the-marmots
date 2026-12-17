@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace
@@ -101,6 +102,34 @@ std::vector<FlatZone> Level::collectFlatZones() const
     return zones;
 }
 
+std::vector<TerrainCrater> Level::collectTerrainCraters(std::uint32_t worldSeed,
+                                                        GameDifficulty difficulty) const
+{
+    if (difficulty != GameDifficulty::VERY_HARD) return {};
+
+    std::vector<TerrainCrater> craters = {
+        {glm::vec2(-205.0f, -20.0f),  30.0f, 16.0f, 4.5f}, // West District 1 hills
+        {glm::vec2(-150.0f, 30.0f),   26.0f, 12.0f, 3.5f}, // South-West hub hills
+        {glm::vec2(60.0f, -15.0f),    30.0f, 14.0f, 4.0f}, // Central-East hills
+        {glm::vec2(155.0f, -135.0f),  30.0f, 15.0f, 4.5f}, // NE open hills crater
+        {glm::vec2(95.0f, -205.0f),   28.0f, 13.0f, 3.5f}, // North wilderness crater
+        {glm::vec2(-105.0f, 205.0f),  28.0f, 14.0f, 4.0f}, // South wilderness crater
+        {glm::vec2(-45.0f, 195.0f),   28.0f, 16.0f, 4.5f}, // South-Central giant bowl
+        {glm::vec2(-200.0f, 85.0f),   28.0f, 14.0f, 4.0f}  // West-Central hills bowl
+    };
+    if (worldSeed != 4710u) {
+        std::mt19937 rng(worldSeed ^ 0x9E3779B9u);
+        std::uniform_real_distribution<float> shift(-12.0f, 12.0f);
+        std::uniform_real_distribution<float> radScale(0.88f, 1.12f);
+        for (auto &c : craters) {
+            c.center.x += shift(rng);
+            c.center.y += shift(rng);
+            c.radius *= radScale(rng);
+        }
+    }
+    return craters;
+}
+
 void Level::addBuilding(const glm::vec3 &center, const glm::vec3 &size,
                         Material material, CollisionSystem &collision, bool solid)
 {
@@ -145,13 +174,13 @@ void Level::addDistrictRoads(const DistrictSpec &spec, CollisionSystem &collisio
 {
     const DistrictTransform &tx = spec.transform;
 
-    // Pink placeholder floor for the city zone and roads around factory/entrance.
+    // Textured road floor for the city zone and roads around factory/entrance.
     addLocalBox(tx, 0.0f, 0.01f, -115.0f, 248.0f, 0.02f, 158.0f, ROAD, collision, false);
     addLocalBox(tx, -44.0f, 0.01f, -5.0f, 12.0f, 0.02f, 62.0f, ROAD, collision, false);
     addLocalBox(tx, 44.0f, 0.01f, -5.0f, 12.0f, 0.02f, 62.0f, ROAD, collision, false);
     addLocalBox(tx, 0.0f, 0.01f, 35.0f, 100.0f, 0.02f, 18.0f, ROAD, collision, false);
 
-    // Non-overlapping dark asphalt avenues and cross streets on top of the pink city floor.
+    // Dark asphalt avenues and cross streets layered across the city road floor.
     auto addStreet = [&](float minX, float minZ, float maxX, float maxZ) {
         addLocalBox(tx, 0.5f * (minX + maxX), 0.028f, 0.5f * (minZ + maxZ),
                     maxX - minX, 0.016f, maxZ - minZ, TRACK, collision, false);
@@ -340,7 +369,9 @@ void Level::addCrater(const DistrictTransform &tx, float localX, float localZ,
 void Level::addDistrict(const DistrictSpec &spec,
                         const AABB &rockLocalBounds,
                         const std::vector<glm::vec3> &rockTriangles,
-                        const Terrain &terrain, CollisionSystem &collision)
+                        const Terrain &terrain, CollisionSystem &collision,
+                        std::uint32_t worldSeed,
+                        GameDifficulty difficulty)
 {
     const DistrictTransform &tx = spec.transform;
     addDistrictRoads(spec, collision);
@@ -388,9 +419,38 @@ void Level::addDistrict(const DistrictSpec &spec,
         {{-140.0f, 1.5f, -15.0f}, {4.0f, 2.8f, 3.4f}, 50.0f},
         {{-130.0f, 1.7f, 38.0f}, {4.5f, 3.2f, 4.0f}, -15.0f}
     };
+    std::mt19937 rng(worldSeed ^ (spec.seedOffset * 2654435761u + 17u));
+    std::uniform_real_distribution<float> jitterXZ(-10.0f, 10.0f);
+    std::uniform_real_distribution<float> jitterYaw(-45.0f, 45.0f);
     for (const auto &r : hillRocks) {
-        addRock(tx.point3(r.offset.x, r.offset.y, r.offset.z), r.size,
-                tx.yawDegrees(r.yaw), rockLocalBounds, rockTriangles, terrain, collision);
+        float lx = r.offset.x;
+        float lz = r.offset.z;
+        float yaw = r.yaw;
+        if (worldSeed != 4710u) {
+            lx = glm::clamp(lx + jitterXZ(rng), -145.0f, -64.0f);
+            lz = glm::clamp(lz + jitterXZ(rng), -22.0f, 42.0f);
+            yaw += jitterYaw(rng);
+        }
+        addRock(tx.point3(lx, r.offset.y, lz), r.size,
+                tx.yawDegrees(yaw), rockLocalBounds, rockTriangles, terrain, collision);
+    }
+    if (difficulty != GameDifficulty::NORMAL) {
+        // Extra obstacle rocks scattered through the open hills in Hard and Very Hard.
+        const RockDef hardExtraRocks[] = {
+            {{-74.0f, 1.5f, -20.0f}, {3.8f, 2.8f, 3.4f}, 35.0f},
+            {{-95.0f, 1.8f, 14.0f},  {4.4f, 3.2f, 3.9f}, -55.0f},
+            {{-112.0f, 1.4f, -16.0f},{3.6f, 2.5f, 3.2f}, 95.0f},
+            {{-118.0f, 1.6f, 28.0f}, {4.1f, 3.0f, 3.6f}, -20.0f},
+            {{-148.0f, 1.9f, 2.0f},  {4.6f, 3.4f, 4.0f}, 60.0f},
+            {{-154.0f, 1.5f, 24.0f}, {3.9f, 2.7f, 3.5f}, -70.0f}
+        };
+        for (const auto &r : hardExtraRocks) {
+            float lx = glm::clamp(r.offset.x + (worldSeed != 4710u ? jitterXZ(rng) : 0.0f), -162.0f, -64.0f);
+            float lz = glm::clamp(r.offset.z + (worldSeed != 4710u ? jitterXZ(rng) : 0.0f), -22.0f, 42.0f);
+            float yaw = r.yaw + (worldSeed != 4710u ? jitterYaw(rng) : 0.0f);
+            addRock(tx.point3(lx, r.offset.y, lz), r.size,
+                    tx.yawDegrees(yaw), rockLocalBounds, rockTriangles, terrain, collision);
+        }
     }
 
     const RockDef streetJumpRocks[] = {
@@ -412,6 +472,9 @@ void Level::addDistrict(const DistrictSpec &spec,
         circle.scale = 1.8f;
         circle.hoverHeight = hoverHeight;
         circle.phase = phase;
+        // Larger horizontal and vertical catch zone so jumping over or swerving around rocks still grabs them.
+        circle.pickupRadius = 6.5f;
+        circle.pickupHeightAbove = 6.0f;
         constexpr int points = 8;
         for (int i = 0; i < points; ++i) {
             float ang = static_cast<float>(i) * (2.0f * pi / static_cast<float>(points));
@@ -437,30 +500,101 @@ void Level::addDistrict(const DistrictSpec &spec,
         {{{91.0f, 15.0f}, {105.0f, 1.0f}, {119.0f, 15.0f}, {105.0f, 29.0f}},
          7.0f, 1.8f, 1.6f, 6.2f}
     };
-    for (const auto &lp : localPaths) {
-        MarmotPath wp = lp;
+    const float phaseShift = worldSeed != 4710u
+        ? std::uniform_real_distribution<float>(0.0f, 2.0f * pi)(rng)
+        : 0.0f;
+    // Normal: 5/district (10). Hard: all 8/district (16). Very Hard: only 2 in city + 5 wandering outside (14).
+    const bool keepNormalPath[] = {true, false, true, true, false, true, false, true};
+    const bool keepVeryHardBase[] = {true, false, false, true, false, false, true, true};
+    for (std::size_t idx = 0; idx < sizeof(localPaths) / sizeof(localPaths[0]); ++idx) {
+        if (difficulty == GameDifficulty::NORMAL && !keepNormalPath[idx]) continue;
+        if (difficulty == GameDifficulty::VERY_HARD && !keepVeryHardBase[idx]) continue;
+        MarmotPath wp = localPaths[idx];
         for (auto &pt : wp.waypointsXZ) {
             pt = tx.point(pt.x, pt.y);
         }
-        wp.phase += spec.marmotPhaseOffset;
+        wp.phase += spec.marmotPhaseOffset + phaseShift;
         marmotPaths.push_back(std::move(wp));
     }
+    if (difficulty == GameDifficulty::VERY_HARD) {
+        // Three extra wide wandering routes out in the mountains/wilderness (less in city).
+        const MarmotPath veryHardWander[] = {
+            {{{-158.0f, -18.0f}, {-135.0f, 34.0f}, {-175.0f, 16.0f}, {-145.0f, -35.0f}},
+             8.5f, 1.8f, 1.8f, 0.8f},
+            {{{-115.0f, -225.0f}, {0.0f, -242.0f}, {115.0f, -225.0f}, {0.0f, -210.0f}},
+             9.5f, 1.8f, 1.8f, 1.9f},
+            {{{65.0f, 62.0f}, {128.0f, 72.0f}, {138.0f, 102.0f}, {80.0f, 92.0f}},
+             8.5f, 1.8f, 1.8f, 3.1f}
+        };
+        for (const auto &lp : veryHardWander) {
+            MarmotPath wp = lp;
+            for (auto &pt : wp.waypointsXZ) pt = tx.point(pt.x, pt.y);
+            wp.phase += spec.marmotPhaseOffset + phaseShift;
+            marmotPaths.push_back(std::move(wp));
+        }
+    }
 
-    const RobotGroupConfig localGroups[] = {
-        {glm::vec2(-36.0f, -34.0f), glm::vec2(36.0f, 24.0f),
-         glm::vec2(-11.0f, 6.0f), glm::vec2(11.0f, 21.0f), true, 18, 4710},
-        {glm::vec2(-118.0f, -166.0f), glm::vec2(-16.0f, -54.0f),
-         glm::vec2(0.0f), glm::vec2(0.0f), false, 6, 4711},
-        {glm::vec2(16.0f, -166.0f), glm::vec2(118.0f, -54.0f),
-         glm::vec2(0.0f), glm::vec2(0.0f), false, 6, 4712}
-    };
+    const std::uint32_t seedShift = (worldSeed != 4710u) ? (worldSeed - 4710u) : 0u;
+    std::vector<RobotGroupConfig> localGroups;
+    if (difficulty == GameDifficulty::VERY_HARD) {
+        // Squads of 1 leader or 1 leader + 1 blue bot -> strictly more leaders than blue bots!
+        for (int k = 0; k < 5; ++k) {
+            localGroups.push_back({glm::vec2(-36.0f, -34.0f), glm::vec2(36.0f, 24.0f),
+                                   glm::vec2(-26.0f, -18.0f), glm::vec2(26.0f, 22.0f),
+                                   true, 1u, 4710u + static_cast<std::uint32_t>(k)});
+        }
+        for (int k = 0; k < 2; ++k) {
+            localGroups.push_back({glm::vec2(-36.0f, -34.0f), glm::vec2(36.0f, 24.0f),
+                                   glm::vec2(-26.0f, -18.0f), glm::vec2(26.0f, 22.0f),
+                                   true, 2u, 4715u + static_cast<std::uint32_t>(k)});
+        }
+        // City West & East: 2 solo leaders + 1 pair each (6 leaders vs 2 blue bots)
+        localGroups.push_back({glm::vec2(-118.0f, -166.0f), glm::vec2(-16.0f, -54.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4717u});
+        localGroups.push_back({glm::vec2(-118.0f, -166.0f), glm::vec2(-16.0f, -54.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4718u});
+        localGroups.push_back({glm::vec2(-118.0f, -166.0f), glm::vec2(-16.0f, -54.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 2u, 4719u});
+        localGroups.push_back({glm::vec2(16.0f, -166.0f), glm::vec2(118.0f, -54.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4720u});
+        localGroups.push_back({glm::vec2(16.0f, -166.0f), glm::vec2(118.0f, -54.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4721u});
+        localGroups.push_back({glm::vec2(16.0f, -166.0f), glm::vec2(118.0f, -54.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 2u, 4722u});
+        // Open hill & wilderness squads: 4 solo leaders + 1 pair (5 leaders vs 1 blue bot)
+        localGroups.push_back({glm::vec2(-160.0f, -22.0f), glm::vec2(-64.0f, 42.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4723u});
+        localGroups.push_back({glm::vec2(-160.0f, -22.0f), glm::vec2(-64.0f, 42.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 2u, 4724u});
+        localGroups.push_back({glm::vec2(-115.0f, -242.0f), glm::vec2(115.0f, -204.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4725u});
+        localGroups.push_back({glm::vec2(62.0f, 58.0f), glm::vec2(136.0f, 98.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4726u});
+        localGroups.push_back({glm::vec2(62.0f, 58.0f), glm::vec2(136.0f, 98.0f),
+                               glm::vec2(0.0f), glm::vec2(0.0f), false, 1u, 4727u});
+    } else {
+        const std::size_t factoryCount = (difficulty == GameDifficulty::HARD) ? 26u : 18u;
+        const std::size_t cityCount = (difficulty == GameDifficulty::HARD) ? 10u : 6u;
+        localGroups = {
+            {glm::vec2(-36.0f, -34.0f), glm::vec2(36.0f, 24.0f),
+             glm::vec2(-11.0f, 6.0f), glm::vec2(11.0f, 21.0f), true, factoryCount, 4710},
+            {glm::vec2(-118.0f, -166.0f), glm::vec2(-16.0f, -54.0f),
+             glm::vec2(0.0f), glm::vec2(0.0f), false, cityCount, 4711},
+            {glm::vec2(16.0f, -166.0f), glm::vec2(118.0f, -54.0f),
+             glm::vec2(0.0f), glm::vec2(0.0f), false, cityCount, 4712}
+        };
+        if (difficulty == GameDifficulty::HARD) {
+            localGroups.push_back({glm::vec2(-160.0f, -22.0f), glm::vec2(-64.0f, 42.0f),
+                                   glm::vec2(0.0f), glm::vec2(0.0f), false, 8u, 4713});
+        }
+    }
     for (const auto &lg : localGroups) {
         RobotGroupConfig wg = lg;
         tx.mapBox(lg.boundsMin, lg.boundsMax, wg.boundsMin, wg.boundsMax);
         if (lg.hasCustomSpawn) {
             tx.mapBox(lg.spawnMin, lg.spawnMax, wg.spawnMin, wg.spawnMax);
         }
-        wg.seed = lg.seed + spec.seedOffset;
+        wg.seed = lg.seed + spec.seedOffset + seedShift;
         robotGroups.push_back(wg);
     }
 }
@@ -468,7 +602,9 @@ void Level::addDistrict(const DistrictSpec &spec,
 void Level::build(const AABB &rockLocalBounds,
                   const std::vector<glm::vec3> &rockTriangles,
                   const Terrain &terrain,
-                  CollisionSystem &collision)
+                  CollisionSystem &collision,
+                  std::uint32_t worldSeed,
+                  GameDifficulty difficulty)
 {
     buildings.clear();
     marmotPaths.clear();
@@ -490,29 +626,48 @@ void Level::build(const AABB &rockLocalBounds,
     carSpawnYaw = 0.0f;
 
     for (const auto &spec : districtLayout()) {
-        addDistrict(spec, rockLocalBounds, rockTriangles, terrain, collision);
+        addDistrict(spec, rockLocalBounds, rockTriangles, terrain, collision, worldSeed, difficulty);
     }
 
-    // Rockets placed in the two empty corners (NE and SW) with 3 marmots & 3 solo leaders.
+    // Rockets placed in the two empty corners (NE and SW).
     const auto corners = rocketCorners();
     addRocketPad(corners[0].x, corners[0].y, 45.0f, terrain, collision);
     addRocketPad(corners[1].x, corners[1].y, -135.0f, terrain, collision);
 
-    // 3 hovering marmots patrolling around the rockets (2 at NE, 1 at SW).
     marmotPaths.push_back({{{198.0f, -210.0f}, {210.0f, -222.0f}, {222.0f, -210.0f}, {210.0f, -198.0f}},
                            7.5f, 1.8f, 1.6f, 0.5f});
-    marmotPaths.push_back({{{232.0f, -210.0f}, {210.0f, -188.0f}, {188.0f, -210.0f}, {210.0f, -232.0f}},
-                           8.5f, 1.8f, 1.6f, 2.2f});
+    if (difficulty != GameDifficulty::NORMAL) {
+        marmotPaths.push_back({{{232.0f, -210.0f}, {210.0f, -188.0f}, {188.0f, -210.0f}, {210.0f, -232.0f}},
+                               8.5f, 1.8f, 1.6f, 2.2f});
+    }
     marmotPaths.push_back({{{-226.0f, 210.0f}, {-210.0f, 194.0f}, {-194.0f, 210.0f}, {-210.0f, 226.0f}},
                            8.0f, 1.8f, 1.6f, 1.4f});
+    if (difficulty == GameDifficulty::VERY_HARD) {
+        // Second marmot at the SW rocket plus 2 open-hill / giant-crater wandering marmots (20 total).
+        marmotPaths.push_back({{{-192.0f, 210.0f}, {-210.0f, 228.0f}, {-228.0f, 210.0f}, {-210.0f, 192.0f}},
+                               8.5f, 1.8f, 1.6f, 2.8f});
+        marmotPaths.push_back({{{135.0f, -135.0f}, {155.0f, -155.0f}, {175.0f, -135.0f}, {155.0f, -115.0f}},
+                               9.0f, 1.8f, 1.8f, 0.4f});
+        marmotPaths.push_back({{{-60.0f, 215.0f}, {-40.0f, 195.0f}, {-20.0f, 215.0f}, {-40.0f, 235.0f}},
+                               9.0f, 1.8f, 1.8f, 1.7f});
+    }
 
-    // 3 solo leader robots (count = 1 -> no followers) guarding the rocket pads.
+    // Solo leader robots guarding the rocket pads (3 total in Normal/Hard; 3 per rocket in Very Hard).
+    const std::uint32_t rocketSeedShift = (worldSeed != 4710u) ? (worldSeed - 4710u) : 0u;
     robotGroups.push_back({glm::vec2(186.0f, -234.0f), glm::vec2(234.0f, -186.0f),
-                           glm::vec2(192.0f, -230.0f), glm::vec2(204.0f, -218.0f), true, 1, 4730});
+                           glm::vec2(192.0f, -230.0f), glm::vec2(204.0f, -218.0f), true, 1, 4730u + rocketSeedShift});
     robotGroups.push_back({glm::vec2(186.0f, -234.0f), glm::vec2(234.0f, -186.0f),
-                           glm::vec2(216.0f, -202.0f), glm::vec2(228.0f, -190.0f), true, 1, 4731});
+                           glm::vec2(216.0f, -202.0f), glm::vec2(228.0f, -190.0f), true, 1, 4731u + rocketSeedShift});
     robotGroups.push_back({glm::vec2(-234.0f, 186.0f), glm::vec2(-186.0f, 234.0f),
-                           glm::vec2(-228.0f, 192.0f), glm::vec2(-216.0f, 204.0f), true, 1, 4732});
+                           glm::vec2(-228.0f, 192.0f), glm::vec2(-216.0f, 204.0f), true, 1, 4732u + rocketSeedShift});
+    if (difficulty == GameDifficulty::VERY_HARD) {
+        robotGroups.push_back({glm::vec2(186.0f, -234.0f), glm::vec2(234.0f, -186.0f),
+                               glm::vec2(216.0f, -230.0f), glm::vec2(228.0f, -218.0f), true, 1, 4733u + rocketSeedShift});
+        robotGroups.push_back({glm::vec2(-234.0f, 186.0f), glm::vec2(-186.0f, 234.0f),
+                               glm::vec2(-202.0f, 192.0f), glm::vec2(-190.0f, 204.0f), true, 1, 4734u + rocketSeedShift});
+        robotGroups.push_back({glm::vec2(-234.0f, 186.0f), glm::vec2(-186.0f, 234.0f),
+                               glm::vec2(-202.0f, 218.0f), glm::vec2(-190.0f, 230.0f), true, 1, 4735u + rocketSeedShift});
+    }
 
     // 10 boost pads scattered across the hub, both cities, and rocket approaches.
     const glm::vec2 boostLocations[] = {
@@ -530,6 +685,57 @@ void Level::build(const AABB &rockLocalBounds,
     for (const glm::vec2 &p : boostLocations) {
         addBoostPad(p.x, p.y, terrain, collision);
     }
+}
+
+void Level::buildCameraLab(const AABB &rockLocalBounds,
+                           const std::vector<glm::vec3> &rockTriangles,
+                           const Terrain &terrain, CollisionSystem &collision)
+{
+    buildings.clear();
+    marmotPaths.clear();
+    rocks.clear();
+    rockets.clear();
+    boostPads.clear();
+    rockObstacles.clear();
+    robotGroups.clear();
+    collision.staticColliders.clear();
+    collision.orientedColliders.clear();
+    collision.meshColliders.clear();
+
+    // Central launch pad facing North (-Z) straight into escalating uphill test ramps.
+    addBuilding(glm::vec3(0.0f, 0.2f, 0.0f), glm::vec3(14.0f, 0.4f, 14.0f), PAD, collision);
+    addBuilding(glm::vec3(0.0f, 0.02f, -12.0f), glm::vec3(10.0f, 0.04f, 22.0f), TRACK, collision, false);
+    addBuilding(glm::vec3(0.0f, 0.02f, 12.0f), glm::vec3(10.0f, 0.04f, 22.0f), TRACK, collision, false);
+    addBuilding(glm::vec3(-12.0f, 0.02f, 0.0f), glm::vec3(22.0f, 0.04f, 10.0f), TRACK, collision, false);
+    addBuilding(glm::vec3(12.0f, 0.02f, 0.0f), glm::vec3(22.0f, 0.04f, 10.0f), TRACK, collision, false);
+
+    carSpawnPosition = glm::vec3(0.0f, surfaceHeightAt(glm::vec3(0.0f), terrain), 0.0f);
+    carSpawnYaw = 0.0f;
+
+    // Boost pads before each of the 4 test lanes (North climb, West crater, East moguls, South drop).
+    const glm::vec2 padCoords[] = {{0.0f, -17.0f}, {-26.0f, 0.0f}, {26.0f, 0.0f}, {0.0f, 17.0f}};
+    for (const glm::vec2 &p : padCoords) {
+        addBoostPad(p.x, p.y, terrain, collision);
+    }
+
+    // SE test alley buildings for testing solid-wall camera pull-in while orbiting.
+    addBuilding(glm::vec3(54.0f, terrain.heightAt(54.0f, 76.0f) + 18.0f, 76.0f),
+                glm::vec3(16.0f, 36.0f, 16.0f), BUILDING_WHITE, collision, true);
+    addBuilding(glm::vec3(82.0f, terrain.heightAt(82.0f, 76.0f) + 18.0f, 76.0f),
+                glm::vec3(16.0f, 36.0f, 16.0f), BUILDING_DARK, collision, true);
+
+    // Reference jump rocks around open flats.
+    const glm::vec2 rockSpots[] = {{18.0f, -45.0f}, {-18.0f, -45.0f}, {68.0f, 36.0f}, {-60.0f, 45.0f}};
+    for (std::size_t i = 0; i < 4; ++i) {
+        addRock(glm::vec3(rockSpots[i].x, 1.0f, rockSpots[i].y), glm::vec3(3.4f, 2.2f, 3.2f),
+                static_cast<float>(i) * 35.0f, rockLocalBounds, rockTriangles, terrain, collision);
+    }
+
+    // Showcase enlarged robots up on the North summit plateau and East moguls for scale checks.
+    robotGroups.push_back({glm::vec2(-16.0f, -202.0f), glm::vec2(16.0f, -176.0f),
+                           glm::vec2(-10.0f, -196.0f), glm::vec2(10.0f, -182.0f), true, 3, 4780u});
+    robotGroups.push_back({glm::vec2(65.0f, -22.0f), glm::vec2(108.0f, 22.0f),
+                           glm::vec2(72.0f, -16.0f), glm::vec2(102.0f, 16.0f), true, 4, 4781u});
 }
 
 float Level::surfaceHeightAt(const glm::vec3 &position, const Terrain &terrain) const

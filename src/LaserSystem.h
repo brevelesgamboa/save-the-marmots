@@ -52,6 +52,7 @@ public:
     bool consumeCarHit(const OrientedBox &carBounds,
                        const SurfaceHeight &surfaceHeight,
                        glm::vec3 &hitPos);
+    bool consumeShotFired();
 
     bool isLeaderCharging(std::size_t groupIndex) const;
     bool hasTelegraph(std::size_t groupIndex) const;
@@ -65,6 +66,7 @@ public:
 private:
     std::vector<LeaderLaserState> leaders;
     std::vector<LaserBolt> bolts;
+    bool shotFiredFlag = false;
 
     float boltHeightAt(const LaserBolt &bolt, float dist, const SurfaceHeight &surfaceHeight) const;
     OrientedBox boltBounds(const LaserBolt &bolt, const SurfaceHeight &surfaceHeight) const;

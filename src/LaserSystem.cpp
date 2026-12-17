@@ -13,11 +13,11 @@ constexpr float aimLockTime = 0.50f;
 constexpr float postShotHoldTime = 0.25f;
 constexpr float laserSpeed = 38.0f;
 constexpr float laserLength = 14.0f;
-constexpr float laserThickness = 0.44f;
+constexpr float laserThickness = 0.52f;
 constexpr float laserMaxRange = 105.0f;
 constexpr float telegraphLength = 38.0f;
-constexpr float eyeForwardOffset = 0.35f;
-constexpr float eyeVerticalOffset = 0.85f;
+constexpr float eyeForwardOffset = 0.50f;
+constexpr float eyeVerticalOffset = 1.825f;
 
 glm::vec3 horizontalDir(const glm::vec3 &from, const glm::vec3 &to)
 {
@@ -32,14 +32,16 @@ void LaserSystem::reset(std::size_t groupCount)
 {
     leaders.assign(groupCount, LeaderLaserState{});
     for (std::size_t i = 0; i < leaders.size(); ++i) {
-        leaders[i].cooldown = 1.6f + 0.35f * static_cast<float>(i);
+        leaders[i].cooldown = 1.6f + 0.35f * static_cast<float>(i % 6);
     }
     bolts.clear();
+    shotFiredFlag = false;
 }
 
 float LaserSystem::boltHeightAt(const LaserBolt &bolt, float dist,
                                 const SurfaceHeight &surfaceHeight) const
 {
+    // Interpolate from the tall leader eye height down to car height so the beam stays visible and dodgeable.
     glm::vec3 pos = bolt.originXZ + bolt.dirXZ * dist;
     float groundY = surfaceHeight ? surfaceHeight(pos.x, pos.z) : 0.0f;
     float dropBlend = glm::clamp(dist / laserLength, 0.0f, 1.0f);
@@ -66,8 +68,6 @@ LaserRenderData LaserSystem::boltRenderable(const LaserBolt &bolt,
     float tailDist = tipDist - visibleLen;
     float midDist = 0.5f * (tipDist + tailDist);
 
-    glm::vec3 tipXZ = bolt.originXZ + bolt.dirXZ * tipDist;
-    glm::vec3 tailXZ = bolt.originXZ + bolt.dirXZ * tailDist;
     glm::vec3 midXZ = bolt.originXZ + bolt.dirXZ * midDist;
     float tipY = boltHeightAt(bolt, tipDist, surfaceHeight);
     float tailY = boltHeightAt(bolt, tailDist, surfaceHeight);
@@ -129,6 +129,7 @@ void LaserSystem::update(float deltaTime,
                 float eyeY = leader.position.y + eyeVerticalOffset;
                 bolts.push_back({eyeXZ, st.aimDir, eyeY,
                                  std::atan2(st.aimDir.x, st.aimDir.z), 0.1f});
+                shotFiredFlag = true;
                 st.chargeTimer = 0.0f;
                 st.cooldown = fireCooldown;
                 st.holdAimTimer = postShotHoldTime;
@@ -170,6 +171,13 @@ bool LaserSystem::consumeCarHit(const OrientedBox &carBounds,
         }
     }
     return false;
+}
+
+bool LaserSystem::consumeShotFired()
+{
+    bool fired = shotFiredFlag;
+    shotFiredFlag = false;
+    return fired;
 }
 
 bool LaserSystem::isLeaderCharging(std::size_t groupIndex) const

@@ -25,6 +25,8 @@ void main()
     lightDir = (V * vec4(lightPos, 1.0)).xyz - EPos;
     vec2 uv = vertTex;
     if (uvTileSize > 0.0) {
+        // Pick the two box dimensions tangent to whichever cube face normal points outward,
+        // then tile UVs in world units so scaled buildings and roads don't stretch textures.
         vec3 n = abs(vertNor);
         vec2 faceSize = n.y > 0.5 ? uvBoxScale.xz : (n.x > 0.5 ? uvBoxScale.zy : uvBoxScale.xy);
         uv *= faceSize / uvTileSize;

@@ -60,12 +60,22 @@ public:
 
     // Flat zones keep spawn, hub highway, factories, roads, craters, and city blocks level.
     std::vector<FlatZone> collectFlatZones() const;
+    // Large terrain divot craters carved into open hill areas (used in Very Hard).
+    std::vector<TerrainCrater> collectTerrainCraters(std::uint32_t worldSeed,
+                                                     GameDifficulty difficulty) const;
 
     // Populate placements and matching colliders grounded to the terrain.
     void build(const AABB &rockLocalBounds,
                const std::vector<glm::vec3> &rockTriangles,
                const Terrain &terrain,
-               CollisionSystem &collision);
+               CollisionSystem &collision,
+               std::uint32_t worldSeed = 4710u,
+               GameDifficulty difficulty = GameDifficulty::HARD);
+    // Build the compact Dev camera-tuning playground centered at the origin.
+    void buildCameraLab(const AABB &rockLocalBounds,
+                        const std::vector<glm::vec3> &rockTriangles,
+                        const Terrain &terrain,
+                        CollisionSystem &collision);
 
     // Return the highest drivable surface (terrain + low pads/floors) at (x, z).
     float surfaceHeightAt(const glm::vec3 &position, const Terrain &terrain) const;
@@ -104,7 +114,9 @@ private:
     void addDistrict(const DistrictSpec &spec,
                      const AABB &rockLocalBounds,
                      const std::vector<glm::vec3> &rockTriangles,
-                     const Terrain &terrain, CollisionSystem &collision);
+                     const Terrain &terrain, CollisionSystem &collision,
+                     std::uint32_t worldSeed = 4710u,
+                     GameDifficulty difficulty = GameDifficulty::HARD);
     OrientedBox addRock(const glm::vec3 &groundOffsetPos, const glm::vec3 &size, float yaw,
                         const AABB &rockLocalBounds,
                         const std::vector<glm::vec3> &rockTriangles,
